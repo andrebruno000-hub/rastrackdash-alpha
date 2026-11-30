@@ -54,6 +54,8 @@ export type RuleEditCapabilities = {
   productFilter: boolean;
   /** Webhook / n8n: "Usar o valor recebido" ou "Valor fixo" (eventos com valor). */
   webhookValueSource: boolean;
+  /** GoHighLevel, leitor de oportunidade: o filtro opcional "Pipeline + etapa". */
+  ghlStage: boolean;
 };
 
 export function ruleEditCapabilities(
@@ -75,10 +77,13 @@ export function ruleEditCapabilities(
       (origin === "whatsapp_label" ||
         origin === "automation_umbler" ||
         origin === "automation_unnichat" ||
+        origin === "automation_gohighlevel" ||
         // Fase 6.8: ROI Chat, valor de reserva opcional (a compra traz o valor).
         origin === "automation_roichat" ||
         // Webhook / n8n: valor fixo ou reserva do valor recebido.
-        origin === "automation_webhook"),
+        origin === "automation_webhook" ||
+        // XMAX CRM: sempre o valor fixo da regra.
+        origin === "automation_xmax"),
     currency: carriesValue && origin !== "structured_catalog",
     catalogAliases: origin === "structured_catalog" && Boolean(rule.catalog),
     productFilter:
@@ -86,6 +91,8 @@ export function ruleEditCapabilities(
       origin === "automation_braip" ||
       origin === "automation_yampi",
     webhookValueSource: carriesValue && origin === "automation_webhook",
+    ghlStage:
+      origin === "automation_gohighlevel" && rule.ghlOpportunityReader === true,
   };
 }
 
@@ -136,6 +143,7 @@ export function ruleEditDraft(
     labels: labels ? [...rule.triggerPhrases] : [],
     productCodes: [...(rule.productFilterCodes ?? [])],
     webhookValueSource: rule.webhookValueSource ?? "received",
+    ghlStage: rule.ghlStage ?? null,
     catalog: {
       name: rule.catalog?.name ?? "",
       productName: rule.catalog?.productName ?? "",
@@ -239,7 +247,8 @@ export function buildRuleUpdatePayload(
   const automation =
     draft.origin === "automation_unnichat" ||
     draft.origin === "automation_umbler" ||
-    draft.origin === "automation_roichat";
+    draft.origin === "automation_roichat" ||
+    draft.origin === "automation_gohighlevel";
   const crossChanged =
     automation &&
     draft.scope === "all_numbers" &&
@@ -292,6 +301,8 @@ export function buildRuleUpdatePayload(
       rule,
       draft,
       draft.origin === "automation_roichat" ||
+        // GoHighLevel: o valor da regra é só reserva do lead_value.
+        (draft.origin === "automation_gohighlevel" && capabilities.ghlStage) ||
         (capabilities.webhookValueSource &&
           draft.webhookValueSource === "received"),
     );
@@ -303,6 +314,24 @@ export function buildRuleUpdatePayload(
     ) {
       payload.webhookValueSource = draft.webhookValueSource;
     }
+  }
+
+  if (capabilities.ghlStage) {
+    const before = rule.ghlStage ?? null;
+    const after = draft.ghlStage;
+    const same =
+      before?.pipelineId === after?.pipelineId &&
+      before?.stageId === after?.stageId &&
+      before?.stageName === after?.stageName &&
+      before?.pipelineName === after?.pipelineName;
+    if (!same && after === null) {
+      return {
+        ok: false,
+        message:
+          "A regra pela etapa do pipeline precisa de um pipeline e uma etapa. Para valer em todas as etapas, crie uma regra sem etapa.",
+      };
+    }
+    if (!same) payload.ghlStage = after;
   }
 
   if (capabilities.currency) {

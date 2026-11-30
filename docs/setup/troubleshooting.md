@@ -206,11 +206,13 @@ Cada entrada segue: **sintoma → diagnóstico seguro → causa provável → co
 
 ## Escrita bloqueada com `423` (licença não ativada)
 
-- **Diagnóstico:** qualquer `POST/PATCH/PUT/DELETE` responde `423` com um `reason` (`license_required`, `activation_failed`, `revoked`, `expired`, `grace_exceeded`); `/backoffice/license` mostra o mesmo estado e o banner aparece no painel. Leitura e login continuam funcionando.
+- **Diagnóstico:** qualquer `POST/PATCH/PUT/DELETE` responde `423` com um `reason` (`license_required`, `activation_failed`, `revoked`, `expired`); `/backoffice/license` mostra o mesmo estado e o banner aparece no painel. Leitura e login continuam funcionando.
 - **Causa provável:**
   - `license_required`: `LICENSE_SERVER_URL` configurado e nenhuma ativação válida ainda (chave ausente ou ativação nunca executada);
   - `activation_failed`: `LICENSE_KEY` preenchida, mas a última tentativa de ativação falhou (chave errada, `403` de identidade, servidor fora);
-  - `revoked`/`expired`/`grace_exceeded`: licença bloqueada pelo servidor ou grace de 72h esgotado.
+  - `revoked`: o servidor de licença respondeu (com assinatura válida) que a licença está bloqueada;
+  - `expired`: a data de validade da licença (`expiresAt`) já passou.
+- **Servidor de licença fora do ar não bloqueia:** se o servidor não responder, a instalação continua funcionando normalmente enquanto a licença estiver dentro da validade. `/backoffice/license` mostra "Sem contato com o servidor de licença desde …" e a API tenta de novo sozinha (a cada hora e, no máximo a cada 5 minutos, quando há uso). Não é preciso fazer nada.
 - **Correção:** preencha `LICENSE_KEY` e `LICENSE_ACCOUNT_IDENTITY` (veja [`environment.md`](environment.md)) e reinicie/redeploy a API — a ativação é tentada automaticamente no boot. Se ainda assim falhar, chame `POST /license-client/activate` como fallback; essa rota, `/health` e `/auth` continuam liberadas durante o bloqueio. Para `revoked`/`expired`, renove ou fale com o suporte da PalmUP.
 - **Verificação:** `/backoffice/license` mostra `usable: true`, o banner some e a escrita volta a funcionar.
 
@@ -237,6 +239,13 @@ Cada entrada segue: **sintoma → diagnóstico seguro → causa provável → co
 - **Causa provável:** o padrão de todas as `INBOUND_*` é desligado (`false`/vazio); receber leads/webhooks (UAZAPI, NOD, WAHA, Z-API, etc.) não depende dessas variáveis, mas **Conversões → Nova regra** depende — sem elas ligadas, a tela fica sem criar regra mesmo com leads chegando normalmente. Também pode ser um deploy antigo que ainda não aplicou uma env alterada.
 - **Correção:** defina `INBOUND_WEBHOOKS_ENABLED=true`, `INBOUND_WEBHOOK_ENCRYPTION_KEY=<gerada com node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))">`, `INBOUND_CONVERSION_RULES_ENABLED=true` e `INBOUND_WEBHOOK_PRODUCTION_ENABLED=true` (produção) direto no painel de env do serviço da API; redeploy a API (e o web também, se a versão publicada estiver desatualizada).
 - **Verificação:** com uma conexão WhatsApp/origem já existente, `/conversions` mostra **Nova regra** disponível.
+
+## A regra de etiqueta da Uazapi não dispara (ou não carrega as etiquetas)
+
+- **Diagnóstico:** em **Conversões → Nova regra**, origem **Etiqueta no WhatsApp** com alcance **Números específicos**, a lista de etiquetas mostra "Não foi possível carregar as etiquetas" ou a regra salva nunca dispara quando você aplica a etiqueta na conversa.
+- **Causa provável:** até a versão com esta correção, o painel chamava uma rota que a API não tinha, então a regra era salva **sem a lista de etiquetas** e nunca encontrava a etiqueta aplicada. Depois da correção, o motivo aparece na própria tela: token recusado pela Uazapi, URL da instância inválida ou servidor fora do ar.
+- **Correção:** depois de atualizar, abra a regra com **Números específicos**, clique em **Recarregar etiquetas**, marque a etiqueta e **salve de novo**. Se a tela mostrar um erro, corrija a URL ou o token da sua instância Uazapi na conexão (Integrações → aba WhatsApp) e recarregue. Lembre: só lead de anúncio conta; uma etiqueta aplicada num contato sem clique em anúncio é ignorada (`ignored_untracked_lead`), de propósito.
+- **Verificação:** a lista mostra as etiquetas da sua instância e, no log da API, cada etiqueta que não vira conversão registra o motivo em `uazapi_label_evaluation_skipped` (por exemplo `label_not_matched` com `configuredLabelCount: 0` numa regra salva sem a lista). Falha ao buscar etiquetas aparece como `uazapi_label_list_failed`. Esses logs não trazem telefone nem token.
 
 ## As envs `INBOUND_*` estão ligadas, mas o número não aparece em Conversões
 

@@ -24,7 +24,9 @@ import {
   providerRuleCreateRequestKeySchema,
   readMessagePhraseConfig,
 } from "@wpptrack/shared";
+import { GOHIGHLEVEL_AUTOMATION_V2_PARSER_VERSION } from "../inbound-webhooks/providers/gohighlevel/gohighlevel-automation-v2.parser";
 import type {
+  GhlStageFilterDto,
   SalesPlatformProviderDto,
   MessagePhraseConfigDto,
   MessagePhraseValueModeDto,
@@ -118,6 +120,7 @@ import {
   assertWebhookEventFree,
   assertWebhookUpdate,
   isWebhookRule,
+  webhookFamilyProviderOf,
   lockWebhookRules,
 } from "./webhook-rule-policy";
 import {
@@ -193,13 +196,39 @@ function isUnifiableAutomationOrigin(
  * Origins that may take "Todos os numeros da <plataforma> (todas as
  * conexoes)": the unifiable automations plus the ROI Chat purchase (one
  * connection per number). ROI Chat is new, so it has no legacy per-connection
- * duplicates to "Unificar".
+ * duplicates to "Unificar". GoHighLevel (one connection per location) is new
+ * too: its rule is born for every GHL location of the workspace.
  */
 function supportsCrossConnectionScope(
   origin: ProviderRuleOrigin | null | undefined,
 ): boolean {
-  return isUnifiableAutomationOrigin(origin) || origin === "automation_roichat";
+  return (
+    isUnifiableAutomationOrigin(origin) ||
+    origin === "automation_roichat" ||
+    origin === "automation_gohighlevel"
+  );
 }
+
+/** Columns of the optional GoHighLevel "Pipeline + etapa" filter (null clears). */
+function ghlStageColumns(stage: GhlStageFilterDto | null) {
+  return {
+    ghlPipelineId: stage?.pipelineId ?? null,
+    ghlPipelineName: stage?.pipelineName ?? null,
+    ghlStageId: stage?.stageId ?? null,
+    ghlStageName: stage?.stageName ?? null,
+  };
+}
+
+/**
+ * Events a GoHighLevel rule WITHOUT the pipeline + stage filter (reader
+ * automation-v1) may convert. A rule with the filter (opportunity reader,
+ * automation-v2) takes every message-pixel event.
+ */
+const GOHIGHLEVEL_RULE_EVENTS: readonly string[] = [
+  "LeadSubmitted",
+  "QualifiedLead",
+  "Purchase",
+];
 
 /**
  * "Numero removido": the rule can no longer receive anything because the
@@ -732,9 +761,15 @@ export class ProviderConversionRulesService {
           }
           // Webhook / n8n (porte do SaaS 098d0950): anchored on a live
           // WhatsApp connection of the workspace (all numbers), URL per rule.
-          const webhookRule =
+          // XMAX CRM follows the same model (URL per rule, every number,
+          // one rule per event), with its own reader and a fixed value.
+          const webhookProvider =
             input.triggerType === "provider_automation" &&
-            input.automationSource === "webhook";
+            (input.automationSource === "webhook" ||
+              input.automationSource === "xmax")
+              ? input.automationSource
+              : null;
+          const webhookRule = webhookProvider !== null;
           // Message/catalog/label rules may span connections and then carry no
           // connection; the Umbler automation always names its connection.
           // Webhook / n8n without a connection informed: the API picks the
@@ -840,6 +875,7 @@ export class ProviderConversionRulesService {
               transaction,
               workspaceId,
               input.eventName,
+              webhookProvider ?? "webhook",
             );
           }
 
@@ -867,7 +903,7 @@ export class ProviderConversionRulesService {
             !isPaytAutomation &&
             !webhookRule &&
             connection &&
-            !["umbler", "uazapi", "unnichat", "roichat"].includes(
+            !["umbler", "uazapi", "unnichat", "roichat", "gohighlevel"].includes(
               connection.provider,
             )
           ) {
@@ -889,7 +925,9 @@ export class ProviderConversionRulesService {
           const scope: ProviderConversionRuleScopeDto =
             input.scope ?? "specific_numbers";
           const origin: ProviderRuleOrigin = webhookRule
-            ? "automation_webhook"
+            ? webhookProvider === "xmax"
+              ? "automation_xmax"
+              : "automation_webhook"
             : this.createOrigin(input, connection, salesPlatform);
           // "Todos os numeros da <plataforma> (todas as conexoes)": explicit,
           // only for Umbler/Unnichat automations (and, since 6.8, the ROI
@@ -902,7 +940,16 @@ export class ProviderConversionRulesService {
             (!supportsCrossConnectionScope(origin) || scope !== "all_numbers")
           ) {
             throw new BadRequestException(
-              "Todas as conexões só existe para automações Unnichat/Umbler/ROI Chat em todos os números",
+              "Todas as conexões só existe para automações Unnichat/Umbler/ROI Chat/GoHighLevel em todos os números",
+            );
+          }
+          if (
+            origin === "automation_gohighlevel" &&
+            !(input.triggerType === "provider_automation" && input.ghlStage) &&
+            !GOHIGHLEVEL_RULE_EVENTS.includes(input.eventName)
+          ) {
+            throw new BadRequestException(
+              "A etapa do GoHighLevel envia Lead recebido, lead qualificado ou compra",
             );
           }
           if (!connection && providerRuleOriginRequiresConnection(origin)) {
@@ -932,11 +979,14 @@ export class ProviderConversionRulesService {
               ? null
               : salesPlatform
                 ? salesPlatform
-                : webhookRule
-                  ? "webhook"
+                : webhookProvider
+                  ? webhookProvider
                   : connection?.provider === "umbler" ||
                     connection?.provider === "unnichat" ||
-                    connection?.provider === "roichat"
+                    connection?.provider === "roichat" ||
+                    // GoHighLevel (porte do SaaS e279af76): the Workflow's
+                    // Webhook action calls the rule URL.
+                    connection?.provider === "gohighlevel"
                   ? connection.provider
                   : null;
           if (endpointAutomationProvider) {
@@ -948,7 +998,7 @@ export class ProviderConversionRulesService {
               transaction,
               workspaceId,
               connection.id,
-              salesPlatform ?? (webhookRule ? "webhook" : connection.provider),
+              salesPlatform ?? webhookProvider ?? connection.provider,
               input.channelIds,
             );
           } else {
@@ -966,17 +1016,46 @@ export class ProviderConversionRulesService {
             );
           }
 
+          const ghlStage =
+            input.triggerType === "provider_automation"
+              ? input.ghlStage
+              : undefined;
           const parserRelease = !bound
             ? null
             : endpointAutomationProvider
-              ? await transaction.inboundWebhookParserRelease.findFirst({
+              ? ((endpointAutomationProvider === "gohighlevel" && ghlStage
+                  ? // GoHighLevel: only a rule that chose pipeline + stage is
+                    // born on the opportunity reader (automation-v2). Without
+                    // the filter the rule stays on automation-v1.
+                    await transaction.inboundWebhookParserRelease.findFirst({
+                      where: {
+                        provider: "gohighlevel",
+                        version: GOHIGHLEVEL_AUTOMATION_V2_PARSER_VERSION,
+                        status: { not: "retired" },
+                      },
+                    })
+                  : null) ??
+                (await transaction.inboundWebhookParserRelease.findFirst({
                   where: {
                     provider: endpointAutomationProvider,
                     version: "automation-v1",
                     status: { not: "retired" },
                   },
-                })
+                })))
               : (connection?.parserRelease ?? null);
+          // GoHighLevel "Pipeline + etapa" filter: only on a GoHighLevel rule
+          // bound to the opportunity reader.
+          if (
+            ghlStage &&
+            !(
+              connection?.provider === "gohighlevel" &&
+              parserRelease?.version === GOHIGHLEVEL_AUTOMATION_V2_PARSER_VERSION
+            )
+          ) {
+            throw new BadRequestException(
+              "O filtro de pipeline e etapa só existe nas regras do GoHighLevel",
+            );
+          }
 
           if (bound && !parserRelease) {
             throw new ConflictException(
@@ -1048,8 +1127,11 @@ export class ProviderConversionRulesService {
               });
             }
             if (webhookRule) {
+              // XMAX CRM: always the rule's fixed value.
               defaultItems = webhookRuleConfig(
-                input.webhookValueSource ?? "received",
+                webhookProvider === "xmax"
+                  ? "fixed"
+                  : (input.webhookValueSource ?? "received"),
               ) as Prisma.InputJsonValue;
             }
           } else if (input.triggerType === "structured_catalog") {
@@ -1096,6 +1178,7 @@ export class ProviderConversionRulesService {
                     ? null
                     : input.messageAuthorScope,
                 productFilterCodes,
+                ...(ghlStage ? ghlStageColumns(ghlStage) : {}),
                 productionActivatedAt:
                   ruleMode === "production" ? new Date() : null,
                 createdByUserId: actorUserId,
@@ -1607,7 +1690,7 @@ export class ProviderConversionRulesService {
       if (input.crossConnectionScope === true) {
         if (!supportsCrossConnectionScope(origin) || nextScope !== "all_numbers") {
           throw new BadRequestException(
-            "Todas as conexões só existe para automações Unnichat/Umbler/ROI Chat em todos os números",
+            "Todas as conexões só existe para automações Unnichat/Umbler/ROI Chat/GoHighLevel em todos os números",
           );
         }
       }
@@ -1725,15 +1808,39 @@ export class ProviderConversionRulesService {
         input.triggerPhrases !== undefined ||
         input.triggerLabels !== undefined ||
         input.messageAuthorScope !== undefined ||
-        input.productFilterCodes !== undefined
+        input.productFilterCodes !== undefined ||
+        input.ghlStage !== undefined
       ) {
         const mode = nextMode ?? current.mode;
+        if (
+          input.ghlStage &&
+          current.parserRelease?.version !==
+            GOHIGHLEVEL_AUTOMATION_V2_PARSER_VERSION
+        ) {
+          throw new BadRequestException(
+            "O filtro de pipeline e etapa só existe nas regras do GoHighLevel",
+          );
+        }
+        // A regra pela etapa (valor da oportunidade, qualquer evento) sem
+        // etapa enviaria toda mudança de etapa: troque a etapa, não a apague.
+        if (
+          input.ghlStage === null &&
+          current.parserRelease?.version ===
+            GOHIGHLEVEL_AUTOMATION_V2_PARSER_VERSION
+        ) {
+          throw new BadRequestException(
+            "A regra pela etapa do pipeline precisa de um pipeline e uma etapa. Para valer em todas as etapas, crie uma regra sem etapa.",
+          );
+        }
         await transaction.providerConversionRuleConfig.update({
           where: { id: current.id },
           data: {
             mode,
             ...(input.productFilterCodes !== undefined
               ? { productFilterCodes: input.productFilterCodes }
+              : {}),
+            ...(input.ghlStage !== undefined
+              ? ghlStageColumns(input.ghlStage)
               : {}),
             ...(input.triggerPhrases !== undefined
               ? { messageTriggerPhrases: input.triggerPhrases }
@@ -1796,7 +1903,7 @@ export class ProviderConversionRulesService {
           const provider = current.parserRelease?.provider;
           const workspaceUrl =
             provider &&
-            ["payt", "braip", "yampi", "unnichat", "umbler"].includes(provider)
+            ["payt", "braip", "yampi", "unnichat", "umbler", "gohighlevel"].includes(provider)
               ? await transaction.integrationEndpoint.findFirst({
                   where: {
                     workspaceId,
@@ -2982,7 +3089,8 @@ export class ProviderConversionRulesService {
           rule.origin === "automation_payt" ||
           rule.origin === "automation_braip" ||
           rule.origin === "automation_yampi" ||
-          rule.origin === "automation_unnichat"
+          rule.origin === "automation_unnichat" ||
+          rule.origin === "automation_gohighlevel"
             ? "provider_automation"
             : rule.origin,
         eventName: "",
@@ -2998,6 +3106,8 @@ export class ProviderConversionRulesService {
               ? { provider: "yampi" }
             : rule.origin === "automation_unnichat"
               ? { provider: "unnichat" }
+            : rule.origin === "automation_gohighlevel"
+              ? { provider: "gohighlevel" }
               : null,
       connection: null,
       messageAuthorScope: rule.messageAuthorScope,
@@ -4837,10 +4947,25 @@ export class ProviderConversionRulesService {
         this.salesPlatformOfRule(rule) ??
         (this.isRoichatPurchaseRule(rule)
           ? "roichat"
-          : isWebhookRule(rule)
-            ? "webhook"
-            : null),
+          : webhookFamilyProviderOf(rule)),
       productFilterCodes: rule.productFilterCodes ?? [],
+      ...(rule.parserRelease?.provider === "gohighlevel"
+        ? {
+            ghlOpportunityReader:
+              rule.parserRelease.version ===
+              GOHIGHLEVEL_AUTOMATION_V2_PARSER_VERSION,
+          }
+        : {}),
+      ...(rule.ghlPipelineId && rule.ghlStageName
+        ? {
+            ghlStage: {
+              pipelineId: rule.ghlPipelineId,
+              pipelineName: rule.ghlPipelineName ?? rule.ghlPipelineId,
+              stageId: rule.ghlStageId ?? rule.ghlStageName,
+              stageName: rule.ghlStageName,
+            },
+          }
+        : {}),
       ...(isWebhookRule(rule)
         ? {
             webhookValueSource: readWebhookValueSource(

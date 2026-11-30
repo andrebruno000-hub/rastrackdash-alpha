@@ -44,14 +44,15 @@ import {
 } from "../kommo/kommo-sender-policy";
 import {
   authorizedCtwaDestinationSchema,
+  MANUAL_CONVERSION_TRIGGER,
   normalizeCurrencyCode,
   resolveConversionCurrency,
 } from "@wpptrack/shared";
 import {
-  CTWA_DESTINATION_PROVIDER,
+  CTWA_DESTINATION_SOURCE_TRIGGERS,
   CTWA_DESTINATION_REASON,
   CTWA_DESTINATION_AD_HINT_REASON,
-  ctwaDestinationProviderValue,
+  ctwaDestinationProviderValues,
   ctwaIntentAuthorized,
   type AuthorizedCtwaDestination,
 } from "../inbound-webhooks/authorized-ctwa-destination";
@@ -885,7 +886,9 @@ export class ConversionEventsService {
           phoneHash: input.phoneHash,
           ctwaClid: input.ctwaClid,
           eventName: "LeadSubmitted",
-          sourceTrigger: `inbound_webhook:${CTWA_DESTINATION_PROVIDER}`,
+          // Unnichat or GoHighLevel page/pixel entry receipts (the channel
+          // and connection below pin the provider).
+          sourceTrigger: { in: CTWA_DESTINATION_SOURCE_TRIGGERS },
           AND: [
             {
               sourcePayload: {
@@ -2592,9 +2595,9 @@ export class ConversionEventsService {
       p.processingMode === "live_production" ||
       p.processingMode === "authorized_replay"
     ) {
-      const provider = ctwaDestinationProviderValue();
+      const providers = ctwaDestinationProviderValues();
       if (
-        !provider ||
+        providers.length === 0 ||
         typeof p.inboundEventId !== "string" ||
         p.connectionId !== intent.connectionId
       )
@@ -2605,7 +2608,7 @@ export class ConversionEventsService {
           workspaceId: intent.workspaceId,
           channelId: intent.channelId,
           connectionId: intent.connectionId,
-          provider,
+          provider: { in: providers },
           hasCtwa: true,
           // No-ad entry, or ad-hint entry whose stored ad id is the log's.
           ...(log.adId
@@ -3060,6 +3063,21 @@ export class ConversionEventsService {
       : this.connectionResolver;
     // Pixel escolhido no "Reenviar recusado": vale acima da rota do anúncio.
     const chosenDestinationId = retryDestinationIdFromPayload(log.sourcePayload);
+    // nod: a manual conversion registered on the legacy route (BM routing
+    // off) stores the destination without a BM connection. Passing that
+    // destination back would force BM routing here and block the send, so
+    // resolve exactly as the preview did and require the same destination.
+    const legacyManualDestinationId =
+      log.sourceTrigger === MANUAL_CONVERSION_TRIGGER &&
+      !log.metaBusinessConnectionId &&
+      !chosenDestinationId &&
+      !(
+        typeof log.sourcePayload === "object" &&
+        log.sourcePayload !== null &&
+        "ctwaDestination" in log.sourcePayload
+      )
+        ? log.metaConversionDestinationId
+        : null;
     if (log.workspaceId && resolver) {
       try {
         const route = await resolver.resolveCapiRoute({
@@ -3077,12 +3095,20 @@ export class ConversionEventsService {
           ...(log.metaBusinessConnectionId
             ? { businessConnectionId: log.metaBusinessConnectionId }
             : {}),
-          ...(log.metaConversionDestinationId
+          ...(log.metaConversionDestinationId && !legacyManualDestinationId
             ? {
                 conversionDestinationId: log.metaConversionDestinationId,
               }
             : {}),
         });
+        // Fail closed: never another pixel than the one shown on screen.
+        if (
+          legacyManualDestinationId &&
+          route.conversionDestinationId !== legacyManualDestinationId
+        )
+          throw new Error(
+            "O destino Meta deste lead mudou depois do registro manual",
+          );
 
         return this.normalizedDeliveryRoute(route);
       } catch (error) {

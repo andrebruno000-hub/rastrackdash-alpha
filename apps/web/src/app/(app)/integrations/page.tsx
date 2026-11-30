@@ -53,6 +53,7 @@ import {
   rotateIntegrationEndpointAction,
   setRulePublicUrlAction,
 } from "./single-url/single-url-actions";
+import { XmaxPayloadExample } from "../conversions/xmax-payload-example";
 import { legacyUrlsFor } from "./single-url/single-url-copy";
 import { loadSingleUrlData } from "./single-url/single-url-data";
 import {
@@ -74,6 +75,7 @@ import {
   saveInboundWebhookChannelRoutesAction,
   setInboundWebhookChannelStatusAction,
   setInboundWebhookConnectionStatusAction,
+  updateInboundWebhookGoHighLevelTokenAction,
 } from "./inbound-webhook-actions";
 import {
   InboundWebhookPanel,
@@ -113,6 +115,7 @@ import {
   setMetaOAuthAdvancedAdDestinationAction,
   setMetaOAuthAdvancedConnectionStatusAction,
   setMetaOAuthAdvancedRoutingAction,
+  simulateMetaAccountDeactivationAction,
   startMetaPalmupConnectAction,
   testMetaManualConnectionAction,
   testMetaOAuthAdvancedConnectionAction,
@@ -1240,6 +1243,12 @@ export default async function IntegrationsPage({
     (rule) => rule.automationSource === "yampi",
   );
 
+  // XMAX CRM: no connection, only rules in Conversões (one URL per rule).
+  const xmaxRules = (inboundWebhookData?.providerRules ?? []).filter(
+    (rule) =>
+      rule.automationSource === "xmax" || rule.origin === "automation_xmax",
+  );
+
   // Fase 5.3: URL única (Payt) e URLs por evento (Unnichat e Umbler).
   const singleUrlEnabled = Boolean(singleUrlData.endpoints?.enabled);
   const singleUrlEndpoints = singleUrlData.endpoints?.endpoints ?? [];
@@ -1336,6 +1345,13 @@ export default async function IntegrationsPage({
         .length,
       integrationUrl: Boolean(yampiIntegrationUrl),
     },
+    xmax: {
+      loaded:
+        Boolean(inboundWebhookData) && inboundWebhookData!.providerRulesEnabled,
+      ruleCount: xmaxRules.length,
+      activeRuleCount: xmaxRules.filter((rule) => rule.conversionRule.active)
+        .length,
+    },
     crm: {
       kommo: {
         loadState: kommoCardLoadState,
@@ -1418,6 +1434,9 @@ export default async function IntegrationsPage({
         createChannelAction={createInboundWebhookChannelAction}
         setChannelStatusAction={setInboundWebhookChannelStatusAction}
         saveRoutesAction={saveInboundWebhookChannelRoutesAction}
+        updateGoHighLevelTokenAction={
+          updateInboundWebhookGoHighLevelTokenAction
+        }
         licenseLocked={licenseLocked}
         instanceActivities={whatsappConnectionActivities}
       />
@@ -1466,6 +1485,28 @@ export default async function IntegrationsPage({
         scopeDescription:
           "Informe o nome e o número, gere a URL do número e cadastre-a no ROI Chat.",
       })}
+    </div>
+  );
+  // GoHighLevel (porte do SaaS e279af76): a conexão recebe a entrada do lead
+  // (Workflow da localização); as etapas do Workflow enviam conversões pela
+  // URL de cada regra "Etapa no GoHighLevel" (mesmo modelo do Unnichat).
+  const goHighLevelPanel = (
+    <div className="integration-modal-stack">
+      <div className="integration-modal-note">
+        <strong>Entrada do lead e conversões das etapas do Workflow</strong>
+        <p className="muted">
+          Crie uma conexão por localização do GoHighLevel, com o ID da
+          localização e o WhatsApp do cliente. A URL da conexão recebe a
+          entrada do lead que veio do anúncio. Para enviar as etapas do
+          Workflow como conversão (Lead, lead qualificado ou compra), crie uma
+          regra “Etapa no GoHighLevel” em Conversões: cada regra tem a própria
+          URL, que você cola na ação Webhook (POST) do Workflow. Só conta o
+          contato que veio de um anúncio. Com o token do GoHighLevel salvo na
+          conexão, a regra também pode converter pela etapa do pipeline da
+          oportunidade.
+        </p>
+      </div>
+      {inboundPanel("gohighlevel")}
     </div>
   );
   const paytRulesBlock = (
@@ -1701,6 +1742,41 @@ export default async function IntegrationsPage({
           instalação; peça a quem administra a instalação para conferir.
         </p>
         {yampiRulesLink}
+      </div>
+    </div>
+  );
+
+  // XMAX CRM: a regra (uma por evento) gera a URL que a automação da XMAX
+  // chama. `?nova=automation_xmax` abre o fluxo de nova regra já na XMAX.
+  const xmaxRulesHref =
+    xmaxRules.length > 0 ? "/conversions" : "/conversions?nova=automation_xmax";
+  const xmaxPanel = (
+    <div className="integration-modal-stack">
+      <div className="integration-modal-note">
+        <strong>
+          {xmaxRules.length > 0
+            ? `${xmaxRules.length} ${xmaxRules.length === 1 ? "regra configurada" : "regras configuradas"}`
+            : "Como funciona"}
+        </strong>
+        <p className="muted">
+          A XMAX não tem conexão própria. Ela funciona por regra em Conversões:
+          quando a oportunidade entra numa etapa, a automação da XMAX chama a
+          URL da regra e o contato que veio do anúncio vira conversão.
+        </p>
+        <ol className="muted">
+          <li>Crie uma regra por evento, em Conversões.</li>
+          <li>Copie a URL da regra.</li>
+          <li>
+            No CRM da XMAX, na automação &ldquo;oportunidade entrou na
+            etapa&rdquo;, chame essa URL (POST).
+          </li>
+        </ol>
+        <XmaxPayloadExample />
+        <Link className="button primary" href={xmaxRulesHref}>
+          {xmaxRules.length > 0
+            ? "Gerenciar regras da XMAX"
+            : "Configurar regra da XMAX"}
+        </Link>
       </div>
     </div>
   );
@@ -2041,6 +2117,9 @@ export default async function IntegrationsPage({
                       action={saveMetaReportingAccount}
                       loadBusinessAssetsAction={loadMetaBusinessReportingAssets}
                       statusAction={setMetaReportingAccountStatus}
+                      simulateDeactivationAction={
+                        simulateMetaAccountDeactivationAction
+                      }
                     />
                   ) : (
                     <p className="muted">
@@ -2082,6 +2161,7 @@ export default async function IntegrationsPage({
     ...comingSoonPanels,
     meta_cloud: inboundPanel("meta_cloud"),
     roichat: roichatPanel,
+    gohighlevel: goHighLevelPanel,
     umbler: automationUrlsPanel("umbler"),
     gupshup: inboundPanel("gupshup"),
     data_crazy: inboundPanel("data_crazy"),
@@ -2089,6 +2169,7 @@ export default async function IntegrationsPage({
     payt: paytPanel,
     braip: braipPanel,
     yampi: yampiPanel,
+    xmax: xmaxPanel,
     meta: metaPanel,
     kommo:
       workspace && kommoViewerId && canManageKommo ? (
@@ -2288,6 +2369,7 @@ export default async function IntegrationsPage({
           zapi: [rulesLink],
           meta_cloud: [rulesLink],
           roichat: [rulesLink],
+          gohighlevel: [rulesLink],
           umbler: [rulesLink],
           gupshup: [rulesLink],
           data_crazy: [rulesLink],
@@ -2295,6 +2377,15 @@ export default async function IntegrationsPage({
           payt: [rulesLink],
           braip: [rulesLink],
           yampi: [rulesLink],
+          xmax: [
+            {
+              label:
+                xmaxRules.length > 0
+                  ? "Gerenciar regras da XMAX"
+                  : "Configurar regra da XMAX",
+              href: xmaxRulesHref,
+            },
+          ],
         }}
         tabIntro={{
           whatsapp: whatsappIntro,

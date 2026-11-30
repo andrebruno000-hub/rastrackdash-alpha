@@ -7,6 +7,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   PayloadTooLargeException,
   ServiceUnavailableException,
   UnsupportedMediaTypeException,
@@ -51,11 +52,22 @@ import {
 } from "./inbound-webhook-ingestion.service";
 import { InboundWebhookPayloadEncryptionService } from "./inbound-webhook-payload-encryption.service";
 import {
+  routeGoHighLevelEvent,
   routeSalePlatformSale,
   routeUmblerEvent,
   routeUnnichatEvent,
   type IntegrationRouteDecision,
 } from "./integration-endpoint-routing";
+import {
+  GOHIGHLEVEL_AUTOMATION_V1_INVALID,
+  parseGoHighLevelAutomationV1,
+  type ParsedGoHighLevelAutomationV1,
+} from "./providers/gohighlevel/gohighlevel-automation-v1.parser";
+import { GoHighLevelPipelinesService } from "./gohighlevel-pipelines.service";
+import {
+  goHighLevelSingleUrlIngressKey,
+  readGoHighLevelStageCall,
+} from "./providers/gohighlevel/gohighlevel-automation-v2.parser";
 import { normalizeBraipBody } from "./providers/braip/braip-body";
 import {
   isSalesPlatformProvider,
@@ -120,6 +132,7 @@ const routedProviders = [
   "yampi",
   "unnichat",
   "umbler",
+  "gohighlevel",
 ] as const;
 const DAY_MS = 24 * 60 * 60 * 1_000;
 /** What the rule decided that is not a conversion (review finding M3). */
@@ -147,6 +160,15 @@ type ParsedIntegrationEvent =
       eventName: string;
       externalKey: string;
       automation: ParsedUnnichatAutomationV1;
+    }
+  | {
+      ok: true;
+      provider: "gohighlevel";
+      eventName: string;
+      externalKey: string;
+      automation: ParsedGoHighLevelAutomationV1;
+      /** Pipeline and stage of the call (routes to the matching stage rule). */
+      stage: { pipelineId: string | null; pipelineStage: string | null };
     }
   | {
       ok: true;
@@ -242,6 +264,10 @@ export class IntegrationEndpointsService {
     private readonly paidLeads: ProviderConversionPaidLeadResolver,
     @Inject(InboundConversionAutomationIngestionService)
     private readonly automationIngestion: InboundConversionAutomationIngestionService,
+    // GoHighLevel: current stage names (a renamed stage still routes).
+    @Optional()
+    @Inject(GoHighLevelPipelinesService)
+    private readonly ghlStages?: GoHighLevelPipelinesService,
   ) {}
 
   // ------------------------------------------------------------------ public
@@ -1055,6 +1081,15 @@ export class IntegrationEndpointsService {
           automation: parsed.automation,
           receivedAt,
         });
+      case "gohighlevel":
+        return routeGoHighLevelEvent(this.prisma, this.paidLeads, {
+          workspaceId: endpoint.workspaceId,
+          eventName: parsed.eventName,
+          automation: parsed.automation,
+          stage: parsed.stage,
+          stageNames: this.ghlStages,
+          receivedAt,
+        });
       case "umbler":
         return routeUmblerEvent(this.prisma, {
           workspaceId: endpoint.workspaceId,
@@ -1124,6 +1159,34 @@ export class IntegrationEndpointsService {
           eventName: endpoint.eventName,
           externalKey: automation.value.externalExecutionKey,
           automation: automation.value,
+        };
+      }
+      case "gohighlevel": {
+        // Event time = arrival of the call (the stored first arrival on a
+        // retry); `date_created` is the contact's creation, never used.
+        const automation = parseGoHighLevelAutomationV1(
+          payload,
+          receivedAt ?? new Date(),
+        );
+        if (!automation.ok || !endpoint.eventName) {
+          return {
+            ok: false,
+            status: "invalid",
+            reasonCode: GOHIGHLEVEL_AUTOMATION_V1_INVALID,
+            providerStatus: null,
+          };
+        }
+        return {
+          ok: true,
+          provider: "gohighlevel",
+          eventName: endpoint.eventName,
+          externalKey: goHighLevelSingleUrlIngressKey(
+            payload,
+            endpoint.eventName,
+            automation.value,
+          ),
+          automation: automation.value,
+          stage: readGoHighLevelStageCall(payload),
         };
       }
       case "umbler": {

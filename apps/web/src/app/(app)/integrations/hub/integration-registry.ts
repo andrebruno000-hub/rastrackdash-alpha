@@ -109,6 +109,7 @@ export const integrationProviderIds = [
   "zapi",
   "meta_cloud",
   "roichat",
+  "gohighlevel",
   "umbler",
   "gupshup",
   "data_crazy",
@@ -118,6 +119,7 @@ export const integrationProviderIds = [
   "yampi",
   "kommo",
   "pipedrive",
+  "xmax",
   "meta",
 ] as const;
 
@@ -134,7 +136,8 @@ export type InboundIntegrationProvider =
   | "gupshup"
   | "data_crazy"
   | "unnichat"
-  | "roichat";
+  | "roichat"
+  | "gohighlevel";
 
 export type CrmIntegrationProvider = "kommo" | "pipedrive";
 
@@ -165,6 +168,12 @@ export type IntegrationGate =
    * to every workspace in the student edition: no private-integration gate.
    */
   | { kind: "yampi_rules" }
+  /**
+   * XMAX CRM: no connection of its own. It is a rule origin in Conversões
+   * (the XMAX automation calls the rule's URL). Always offered; the state
+   * comes from the XMAX rules the workspace already has.
+   */
+  | { kind: "xmax_rules" }
   | { kind: "always" };
 
 export type IntegrationProviderDefinition = {
@@ -202,6 +211,8 @@ const logoAssets: Record<IntegrationProviderId, LogoAsset> = {
   meta_cloud: { file: "meta.svg", surface: "dark" },
   // Neutral wordmark. PENDENTE: official ROI Chat logo.
   roichat: { file: "roichat.svg", surface: "dark" },
+  // White GoHighLevel logo, approved for dark backgrounds (SOURCES.md).
+  gohighlevel: { file: "gohighlevel.svg", surface: "dark" },
   umbler: { file: "umbler.svg", surface: "light" },
   gupshup: { file: "gupshup.svg", surface: "light" },
   data_crazy: { file: "datacrazy.svg", surface: "dark" },
@@ -213,6 +224,9 @@ const logoAssets: Record<IntegrationProviderId, LogoAsset> = {
   yampi: { file: "yampi.svg", surface: "dark" },
   kommo: { file: "kommo.png", surface: "light" },
   pipedrive: { file: "pipedrive.svg", surface: "dark" },
+  // Neutral wordmark placeholder. PENDENTE: official XMAX artwork with usage
+  // permission (see public/integrations/SOURCES.md).
+  xmax: { file: "xmax.svg", surface: "dark" },
   meta: { file: "meta.svg", surface: "dark" },
 };
 
@@ -233,7 +247,7 @@ export const integrationProviders: readonly IntegrationProviderDefinition[] = [
     initials: "Uz",
     logoSurface: logoSurface("uazapi_byo"),
     description:
-      "Conecte a sua instância Uazapi (leia o QR code no celular) e receba as conversas dos anúncios.",
+      "Conecte a sua instância Uazapi (URL e token da sua instância) e receba as conversas dos anúncios.",
     gate: { kind: "whatsapp_provider", provider: "uazapi_byo" },
   },
   {
@@ -271,6 +285,20 @@ export const integrationProviders: readonly IntegrationProviderDefinition[] = [
     description:
       "Receba as conversas de anúncio e as compras que chegam no ROI Chat (API oficial do WhatsApp), com uma URL por número.",
     gate: { kind: "inbound_provider", provider: "roichat" },
+  },
+  {
+    // Porte do SaaS (#130, e279af76): o Workflow da localização avisa a
+    // entrada do lead; as etapas do Workflow enviam conversões pela URL de
+    // cada regra "Etapa no GoHighLevel". Uma conexão por localização.
+    id: "gohighlevel",
+    name: "Go High Level",
+    category: "whatsapp_official",
+    logo: integrationLogoPath("gohighlevel"),
+    initials: "GHL",
+    logoSurface: logoSurface("gohighlevel"),
+    description:
+      "Receba as conversas de anúncio que chegam no Go High Level e envie conversões das etapas do Workflow (uma URL por regra).",
+    gate: { kind: "inbound_provider", provider: "gohighlevel" },
   },
   {
     id: "zapi",
@@ -410,6 +438,17 @@ export const integrationProviders: readonly IntegrationProviderDefinition[] = [
     logoSurface: logoSurface("pipedrive"),
     description: "Envie conversões quando o negócio avança no Pipedrive.",
     gate: { kind: "crm", provider: "pipedrive" },
+  },
+  {
+    id: "xmax",
+    name: "XMAX",
+    category: "crm",
+    logo: integrationLogoPath("xmax"),
+    initials: "Xm",
+    logoSurface: logoSurface("xmax"),
+    description:
+      "Envie conversões quando a oportunidade muda de etapa no CRM da XMAX.",
+    gate: { kind: "xmax_rules" },
   },
 ];
 

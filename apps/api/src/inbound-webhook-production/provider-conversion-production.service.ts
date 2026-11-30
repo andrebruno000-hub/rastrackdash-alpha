@@ -43,6 +43,7 @@ import {
   authorizedCtwaDestinationSchema,
   conversionEventNameSchema,
   conversionEventRequiresValue,
+  isWebhookFamilyProvider,
   normalizeCurrencyCode,
   providerConversionDecisionSchema,
   type ConversionEventCustomDataDto,
@@ -128,22 +129,37 @@ import {
   type ParsedUnnichatAutomationV1,
   UNNICHAT_AUTOMATION_V1_PARSER_VERSION,
 } from "../inbound-webhooks/providers/unnichat/unnichat-automation-v1.parser";
-import { ROICHAT_PURCHASE_REPEATED_REASON } from "../inbound-webhooks/providers/roichat/roichat-automation-v1.parser";
 import {
-  WEBHOOK_AUTOMATION_V1_PARSER_VERSION,
-  parseWebhookForRule,
-  type ParsedWebhookRuleAutomation,
-} from "../inbound-webhooks/providers/webhook/webhook-automation-v1.parser";
+  GOHIGHLEVEL_AUTOMATION_V1_PARSER_VERSION,
+  parseGoHighLevelAutomationV1,
+  type ParsedGoHighLevelAutomationV1,
+} from "../inbound-webhooks/providers/gohighlevel/gohighlevel-automation-v1.parser";
+import {
+  GOHIGHLEVEL_AUTOMATION_V2_PARSER_VERSION,
+  parseGoHighLevelAutomationV2,
+} from "../inbound-webhooks/providers/gohighlevel/gohighlevel-automation-v2.parser";
+import { isCtwaEntryAutomationProvider } from "../inbound-webhooks/providers/provider-automation-providers";
+import { ROICHAT_PURCHASE_REPEATED_REASON } from "../inbound-webhooks/providers/roichat/roichat-automation-v1.parser";
+import { type ParsedWebhookRuleAutomation } from "../inbound-webhooks/providers/webhook/webhook-automation-v1.parser";
+import {
+  parseWebhookFamilyForRule,
+  webhookFamilyParserVersion,
+} from "../inbound-webhooks/providers/webhook/webhook-family";
 import {
   WEBHOOK_EVENT_REPEATED_REASON,
   webhookAutomationConversionIdentity,
 } from "../conversion-rules/webhook-purchase-dedupe";
 
-/** Automation callbacks re-parsed at production time (Umbler, Unnichat, Webhook / n8n). */
+/** Automation callbacks re-parsed at production time (Umbler, Unnichat, GoHighLevel, Webhook / n8n). */
 type ParsedAutomationForProduction =
   | ParsedUmblerAutomationV1
   | (ParsedUnnichatAutomationV1 & {
       provider: "unnichat";
+      automation: "crm_movement";
+      eventName: ConversionEventNameDto;
+    })
+  | (ParsedGoHighLevelAutomationV1 & {
+      provider: "gohighlevel";
       automation: "crm_movement";
       eventName: ConversionEventNameDto;
     })
@@ -948,9 +964,10 @@ export class ProviderConversionProductionService
     let ctwaProof =
       isSalesPlatformProvider(occurrence.provider)
         ? (lead.ctwaDestination ?? purchaseContext?.ctwaProof)
-        : // Webhook / n8n: the verified entry of any lead, like a sale.
-          occurrence.provider === "webhook" ||
-            (occurrence.provider === CTWA_DESTINATION_PROVIDER && !lead.adId)
+        : // Webhook / n8n and XMAX CRM: the verified entry of any lead, like a sale.
+          isWebhookFamilyProvider(occurrence.provider) ||
+            // Unnichat and GoHighLevel (same model): only a no-ad lead.
+            (isCtwaEntryAutomationProvider(occurrence.provider) && !lead.adId)
           ? lead.ctwaDestination
           : undefined;
     // No ctwa_clid, nothing is sent: the resolved lead always carries it and a
@@ -1302,7 +1319,7 @@ export class ProviderConversionProductionService
       // message_id is the same event_id at Meta, whatever the execution).
       const webhookIdentity =
         !purchaseKey &&
-        occurrence.provider === "webhook" &&
+        isWebhookFamilyProvider(occurrence.provider) &&
         dedupePolicy.mode === "rolling_window"
           ? webhookAutomationConversionIdentity({
               workspaceId: execution.workspaceId,
@@ -1315,7 +1332,7 @@ export class ProviderConversionProductionService
         (automationIdentity
           ? `provider-automation:${occurrence.provider}:${automationIdentity}`
           : webhookIdentity
-            ? `provider-automation:webhook:${webhookIdentity}`
+            ? `provider-automation:${occurrence.provider}:${webhookIdentity}`
             : `provider-conversion:${execution.id}`);
       // Once-per-lead events only: the same lead identity already converted
       // for this Meta destination by another number or by the CTWA entry.
@@ -1386,7 +1403,7 @@ export class ProviderConversionProductionService
             : dedupePolicy.mode === "rolling_window"
               ? occurrence.provider === "roichat"
                 ? ROICHAT_PURCHASE_REPEATED_REASON
-                : occurrence.provider === "webhook"
+                : isWebhookFamilyProvider(occurrence.provider)
                   ? WEBHOOK_EVENT_REPEATED_REASON
                   : "purchase_within_24h"
               : "qualified_lead_already_materialized";
@@ -1448,7 +1465,7 @@ export class ProviderConversionProductionService
             : automationIdentity
               ? `${occurrence.provider}_${conversionEventMetaEventIdPrefix(eventName)}_${automationIdentity}`
               : webhookIdentity
-                ? `webhook_${conversionEventMetaEventIdPrefix(eventName)}_${webhookIdentity}`
+                ? `${occurrence.provider}_${conversionEventMetaEventIdPrefix(eventName)}_${webhookIdentity}`
                 : lifetimeIdentity
                   ? this.leadLifetimeMetaEventId(
                       execution.workspaceId,
@@ -2777,7 +2794,10 @@ export class ProviderConversionProductionService
       ) ||
       // Webhook / n8n: the call lands on the lead's own number (any
       // connection), like a sale.
-      execution.providerRule.parserRelease?.provider === "webhook" ||
+      isWebhookFamilyProvider(execution.providerRule.parserRelease?.provider) ||
+      // GoHighLevel: the number is the Workflow location's (router proof),
+      // always checked on the execution channel itself.
+      execution.providerRule.parserRelease?.provider === "gohighlevel" ||
       (providerRuleScope(execution.providerRule) === "all_numbers" &&
         providerRuleSpansProviderConnections(execution.providerRule))
     )
@@ -2823,14 +2843,16 @@ export class ProviderConversionProductionService
     execution: ExecutionRecord,
   ): ParsedAutomationForProduction {
     const payload = this.decryptedPayload(execution);
+    const webhookProvider = execution.providerRule.parserRelease?.provider;
     if (
-      execution.providerRule.parserRelease?.provider === "webhook" &&
-      execution.providerRule.parserRelease.version ===
-        WEBHOOK_AUTOMATION_V1_PARSER_VERSION
+      isWebhookFamilyProvider(webhookProvider) &&
+      execution.providerRule.parserRelease?.version ===
+        webhookFamilyParserVersion(webhookProvider)
     ) {
       // Same reading as the ingestion (stored first arrival = same key, the
-      // rule's event and value source).
-      const parsed = parseWebhookForRule(
+      // rule's event and value source). XMAX CRM: its own body reader.
+      const parsed = parseWebhookFamilyForRule(
+        webhookProvider,
         payload,
         execution.sourceDelivery.firstReceivedAt,
         execution.providerRule.conversionRule,
@@ -2858,6 +2880,61 @@ export class ProviderConversionProductionService
       return {
         ...parsed.value,
         provider: "unnichat",
+        automation: "crm_movement",
+        eventName: this.supportedEventName(
+          execution.providerRule.conversionRule.eventName,
+        ),
+      };
+    }
+    if (
+      execution.providerRule.parserRelease?.provider === "gohighlevel" &&
+      execution.providerRule.parserRelease.version ===
+        GOHIGHLEVEL_AUTOMATION_V2_PARSER_VERSION
+    ) {
+      // Same reading as the ingestion (stored first arrival = same key,
+      // value and stage filter of the rule).
+      const parsed = parseGoHighLevelAutomationV2(
+        payload,
+        execution.sourceDelivery.firstReceivedAt,
+        {
+          eventName: execution.providerRule.conversionRule.eventName,
+          defaultValueCents:
+            execution.providerRule.conversionRule.defaultValueCents,
+          // No stage filter here: it was applied when the call arrived (with
+          // the stage's then-current name); the stored call must not be
+          // re-judged against a name that may have changed since.
+        },
+      );
+      if (!parsed.ok) {
+        throw new ProviderConversionProductionFailure(
+          "provider_conversion_payload_invalid",
+        );
+      }
+      return {
+        ...parsed.value,
+        provider: "gohighlevel",
+        automation: "crm_movement",
+      };
+    }
+    if (
+      execution.providerRule.parserRelease?.provider === "gohighlevel" &&
+      execution.providerRule.parserRelease.version ===
+        GOHIGHLEVEL_AUTOMATION_V1_PARSER_VERSION
+    ) {
+      // The key and click never depend on the time: re-parsed at the stored
+      // arrival of the call.
+      const parsed = parseGoHighLevelAutomationV1(
+        payload,
+        execution.sourceDelivery.firstReceivedAt,
+      );
+      if (!parsed.ok) {
+        throw new ProviderConversionProductionFailure(
+          "provider_conversion_payload_invalid",
+        );
+      }
+      return {
+        ...parsed.value,
+        provider: "gohighlevel",
         automation: "crm_movement",
         eventName: this.supportedEventName(
           execution.providerRule.conversionRule.eventName,

@@ -3,7 +3,7 @@ import type {
   ProviderConversionRuleCapabilitiesDto,
   ProviderConversionRuleOriginDto,
 } from "@wpptrack/shared";
-import { webhookEventNames } from "@wpptrack/shared";
+import { conversionEventNameSchema, webhookEventNames } from "@wpptrack/shared";
 import {
   integrationLogoPath,
   integrationProvider,
@@ -126,6 +126,34 @@ export const ruleOriginDefinitions: readonly RuleOriginDefinition[] = [
     allowedEvents: ["Purchase"],
   },
   {
+    // Porte do SaaS e279af76: mesmo modelo da automação do Unnichat (uma URL
+    // por regra/evento); o location.id do Workflow diz de qual número
+    // GoHighLevel ela é. Só conta o contato que veio de anúncio.
+    id: "automation_gohighlevel",
+    kind: "provider",
+    label: "Etapa no GoHighLevel",
+    description:
+      "Quando uma etapa do Workflow do GoHighLevel chama a URL da regra (ação Webhook), em qualquer localização conectada.",
+    logoProvider: "gohighlevel",
+    fallbackChannelProviders: ["gohighlevel"],
+    connection: "provider_anchor",
+    // Lead qualificado primeiro (padrão): uma regra "Lead recebido" pode
+    // substituir o envio da entrada, então nunca é o padrão. Com pipeline e
+    // etapa (leitor de oportunidade) vale todo evento do pixel de mensagem;
+    // Lead e Lead qualificado continuam uma vez por lead (catálogo).
+    allowedEvents: [
+      "QualifiedLead",
+      "Purchase",
+      "LeadSubmitted",
+      ...conversionEventNameSchema.options.filter(
+        (event) =>
+          event !== "QualifiedLead" &&
+          event !== "Purchase" &&
+          event !== "LeadSubmitted",
+      ),
+    ],
+  },
+  {
     id: "automation_payt",
     kind: "provider",
     label: "Venda na Payt",
@@ -141,6 +169,7 @@ export const ruleOriginDefinitions: readonly RuleOriginDefinition[] = [
       "unnichat",
       "waha",
       "roichat",
+      "gohighlevel",
     ],
     connection: "any",
     // O evento vem do status de cada venda; o valor vem da própria venda.
@@ -164,6 +193,7 @@ export const ruleOriginDefinitions: readonly RuleOriginDefinition[] = [
       "unnichat",
       "waha",
       "roichat",
+      "gohighlevel",
     ],
     connection: "any",
     // O evento vem do status de cada venda; o valor vem da própria venda.
@@ -188,6 +218,7 @@ export const ruleOriginDefinitions: readonly RuleOriginDefinition[] = [
       "unnichat",
       "waha",
       "roichat",
+      "gohighlevel",
     ],
     connection: "any",
     // O evento vem do campo `event` de cada aviso; o valor (só os produtos)
@@ -215,9 +246,41 @@ export const ruleOriginDefinitions: readonly RuleOriginDefinition[] = [
       "unnichat",
       "waha",
       "roichat",
+      "gohighlevel",
     ],
     connection: "any",
     allowedEvents: [...webhookEventNames],
+  },
+  {
+    // XMAX CRM: a automação de etapa da XMAX chama a URL de uma regra (uma
+    // por evento), como o Webhook / n8n. A XMAX não cria lead: só converte o
+    // contato que já veio do anúncio, em qualquer conexão de WhatsApp do
+    // aluno. Valor sempre fixo (o da regra).
+    id: "automation_xmax",
+    kind: "provider",
+    label: "Etapa no CRM da XMAX",
+    description:
+      "Quando a oportunidade muda de etapa no CRM da XMAX e a automação chama a URL da regra, para o contato que veio do anúncio.",
+    logoProvider: "xmax",
+    fallbackChannelProviders: [
+      "umbler",
+      "gupshup",
+      "uazapi",
+      "meta_cloud",
+      "data_crazy",
+      "unnichat",
+      "waha",
+      "roichat",
+      "gohighlevel",
+    ],
+    connection: "any",
+    allowedEvents: [
+      "QualifiedLead",
+      "Purchase",
+      ...conversionEventNameSchema.options.filter(
+        (event) => event !== "QualifiedLead" && event !== "Purchase",
+      ),
+    ],
   },
   {
     id: "kommo",
@@ -304,7 +367,7 @@ export function contactMessageProviders(
   const entry = capabilities?.origins.find(
     (item) => item.origin === "message_phrase",
   );
-  return entry?.authorChannelProviders?.contact ?? ["umbler"];
+  return entry?.authorChannelProviders?.contact ?? ["umbler", "uazapi"];
 }
 
 export type RuleLogo = {
@@ -337,6 +400,7 @@ export function hubProviderForInbound(
     case "meta_cloud":
     case "waha":
     case "roichat":
+    case "gohighlevel":
       return provider;
     default:
       return null;
@@ -367,6 +431,8 @@ export function providerDisplayName(provider: string): string {
       return "Unnichat";
     case "roichat":
       return "ROI Chat";
+    case "gohighlevel":
+      return "GoHighLevel";
     default:
       return provider;
   }
@@ -383,10 +449,12 @@ export function crmManageHref(origin: CrmRuleOrigin): string {
  */
 export function automationPlatformOf(origin: string): string {
   if (origin === "automation_roichat") return "do ROI Chat";
+  if (origin === "automation_gohighlevel") return "do GoHighLevel";
   return origin === "automation_umbler" ? "da Umbler" : "do Unnichat";
 }
 
 export function automationPlatformIn(origin: string): string {
   if (origin === "automation_roichat") return "no ROI Chat";
+  if (origin === "automation_gohighlevel") return "no GoHighLevel";
   return origin === "automation_umbler" ? "na Umbler" : "no Unnichat";
 }

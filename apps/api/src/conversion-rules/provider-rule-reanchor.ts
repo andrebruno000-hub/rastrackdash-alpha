@@ -19,7 +19,12 @@ import { WHATSAPP_CHANNEL_PROVIDERS } from "./provider-rule-scope";
 export const PROVIDER_RULE_REANCHORED_ACTION =
   "provider_conversion_rule.reanchored";
 
-const SPANNING_AUTOMATION_PROVIDERS = ["unnichat", "umbler", "roichat"] as const;
+const SPANNING_AUTOMATION_PROVIDERS = [
+  "unnichat",
+  "umbler",
+  "roichat",
+  "gohighlevel",
+] as const;
 
 type ReanchorClient = Pick<
   Prisma.TransactionClient,
@@ -134,7 +139,8 @@ export async function reanchorWebhookRules(
       connectionId: input.connectionId,
       removedAt: null,
       conversionRule: { triggerType: "provider_automation" },
-      parserRelease: { is: { provider: "webhook" } },
+      // XMAX CRM rules follow the same model (URL per rule, every number).
+      parserRelease: { is: { provider: { in: ["webhook", "xmax"] } } },
     },
     select: { id: true },
     take: 200,

@@ -23,7 +23,9 @@ type DiagnosticSource =
   | "braip"
   | "roichat"
   | "yampi"
-  | "webhook";
+  | "webhook"
+  | "gohighlevel"
+  | "xmax";
 
 function diagnosticSourceForProvider(
   provider: InboundWebhookProviderDto,

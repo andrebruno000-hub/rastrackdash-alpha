@@ -32,6 +32,8 @@ import {
   type RuleEditDraft,
 } from "./rule-edit";
 import { RuleEndpoint } from "./rule-endpoint";
+import { loadGhlPipelinesAction } from "./actions";
+import { GhlStagePicker, type LoadGhlPipelines } from "./ghl-stage-picker";
 import { LeadSubmittedOverrideNotice } from "./lead-submitted-override";
 import {
   ProductFilterPicker,
@@ -60,6 +62,8 @@ const automationOrigins: readonly ProviderConversionRuleOriginDto[] = [
   "automation_roichat",
   "automation_yampi",
   "automation_webhook",
+  "automation_gohighlevel",
+  "automation_xmax",
 ];
 
 /**
@@ -128,7 +132,10 @@ export function RuleManage({
   yampiProducts = [],
   singleUrlActions,
   numbersUnavailable = false,
+  loadGhlPipelines = loadGhlPipelinesAction,
 }: {
+  /** GoHighLevel: lista pipelines/etapas da localização (padrão: a server action). */
+  loadGhlPipelines?: LoadGhlPipelines;
   /** GET /channels de alguma conexão falhou: números incompletos. */
   numbersUnavailable?: boolean;
   /** Fase 5.3: URLs únicas/por evento do workspace (sem a chave). */
@@ -350,6 +357,7 @@ export function RuleManage({
             braipProducts={braipProducts}
             yampiProducts={yampiProducts}
             numbersUnavailable={numbersUnavailable}
+            loadGhlPipelines={loadGhlPipelines}
           />
         ) : null}
         {tab === "endpoint" ? (
@@ -382,6 +390,9 @@ export function RuleManage({
                     endpoint.eventName === rule.conversionRule.eventName) ||
                   (origin === "automation_umbler" &&
                     endpoint.provider === "umbler" &&
+                    endpoint.eventName === rule.conversionRule.eventName) ||
+                  (origin === "automation_gohighlevel" &&
+                    endpoint.provider === "gohighlevel" &&
                     endpoint.eventName === rule.conversionRule.eventName),
               ) ?? null
             }
@@ -430,7 +441,9 @@ function RuleEditForm({
   braipProducts = [],
   yampiProducts = [],
   numbersUnavailable = false,
+  loadGhlPipelines,
 }: {
+  loadGhlPipelines: LoadGhlPipelines;
   numbersUnavailable?: boolean;
   paytProducts?: IntegrationDetectedProductDto[];
   /** Fase 6.5: produtos vistos nas vendas da Braip (filtro de produto). */
@@ -521,7 +534,7 @@ function RuleEditForm({
             <dt>Evento</dt>
             <dd>{ruleEventLabelForOrigin(origin, rule.conversionRule.eventName)}</dd>
           </div>
-          {origin === "automation_webhook" ? (
+          {origin === "automation_webhook" || origin === "automation_xmax" ? (
             <div>
               <dt>Alcance</dt>
               <dd>Todos os números</dd>
@@ -539,7 +552,7 @@ function RuleEditForm({
       </fieldset>
 
       {/* Webhook / n8n: sempre todos os números (o alcance não muda). */}
-      {origin === "automation_webhook" ? null : (
+      {origin === "automation_webhook" || origin === "automation_xmax" ? null : (
         <ScopeStep
           draft={draft}
           numbers={numbers}
@@ -640,7 +653,7 @@ function RuleEditForm({
               }
             >
               <option value="team">Equipe ou robô</option>
-              <option value="contact">Só o contato (só na Umbler)</option>
+              <option value="contact">Só o contato (Umbler e Uazapi)</option>
               <option value="both">Equipe, robô ou contato</option>
             </select>
           </label>
@@ -696,9 +709,31 @@ function RuleEditForm({
               showLegend={false}
             />
           ) : (
-            <ValueFields draft={draft} onChange={patch} />
+            <>
+              <ValueFields
+                draft={draft}
+                onChange={patch}
+                fallback={origin === "automation_gohighlevel" && editCaps.ghlStage}
+              />
+              {origin === "automation_gohighlevel" && editCaps.ghlStage ? (
+                <small className="action-note">
+                  O valor enviado é o da oportunidade (lead_value). O valor
+                  fixo só vale quando a chamada vier sem valor.
+                </small>
+              ) : null}
+            </>
           )}
         </fieldset>
+      ) : null}
+
+      {editCaps.ghlStage ? (
+        <GhlStagePicker
+          connectionId={rule.connectionId}
+          value={draft.ghlStage}
+          onChange={(ghlStage) => patch({ ghlStage })}
+          load={loadGhlPipelines}
+          disabled={disabled}
+        />
       ) : null}
 
       {editCaps.currency ? (

@@ -40,16 +40,23 @@ import { MessagePhraseFields } from "./message-phrase-fields";
 import { PendingNumbersWarning } from "./pending-numbers";
 import { PaytSetupPanel } from "./payt-setup";
 import { UmblerAutomationPayloadPanel } from "./umbler-automation-payload";
+import { XmaxPayloadExample } from "./xmax-payload-example";
 import { ValueSourceFields } from "./value-source-fields";
 import {
   firstFreeWebhookEvent,
+  isWebhookFamilyOrigin,
+  webhookSourceOfOrigin,
   webhookRuleForEvent,
   webhookRuleName,
+  isObservationOnlyOrigin,
+  xmaxEventDescription,
 } from "./webhook-view";
 import { UnnichatAutomationSetupPanel } from "../integrations/unnichat-setup";
 import { UazapiLabelPicker } from "../integrations/uazapi-label-picker";
 import {
   findEventEndpoint,
+  goHighLevelSetupSteps,
+  goHighLevelWebhookInstruction,
   isSalesPlatform,
 } from "../integrations/single-url/single-url-copy";
 import {
@@ -58,7 +65,9 @@ import {
   ProductFilterPicker,
   type SingleUrlActions,
 } from "../integrations/single-url/single-url-panels";
+import { loadGhlPipelinesAction } from "./actions";
 import type { ConversionScreenActionResult } from "./actions";
+import { GhlStagePicker } from "./ghl-stage-picker";
 import {
   automationPlatformOf,
   contactMessageProviders,
@@ -143,7 +152,7 @@ export type NewRuleFlowProps = {
 
 /** Passos de uma origem: o Webhook / n8n vale sempre para todos os números. */
 function stepsFor(origin: RuleOriginId | null) {
-  return origin === "automation_webhook"
+  return isWebhookFamilyOrigin(origin)
     ? stepOrder.filter((item) => item.id !== "scope")
     : stepOrder;
 }
@@ -167,6 +176,8 @@ export function singleUrlProviderFor(
       return "unnichat";
     case "automation_umbler":
       return "umbler";
+    case "automation_gohighlevel":
+      return "gohighlevel";
     default:
       return null;
   }
@@ -214,11 +225,17 @@ export function NewRuleFlow({
       connections,
       capabilities,
     );
-    return next === "automation_webhook"
+    return isWebhookFamilyOrigin(next)
       ? {
           ...draft,
           scope: "all_numbers",
-          eventName: firstFreeWebhookEvent(webhookRules) ?? draft.eventName,
+          // XMAX CRM: sempre o valor fixo da regra.
+          ...(next === "automation_xmax"
+            ? { webhookValueSource: "fixed" as const }
+            : {}),
+          eventName:
+            firstFreeWebhookEvent(webhookRules, webhookSourceOfOrigin(next)) ??
+            draft.eventName,
         }
       : draft;
   }
@@ -299,16 +316,19 @@ export function NewRuleFlow({
       setStep("event");
       return;
     }
-    if (step === "event" && draft?.origin === "automation_webhook") {
+    if (step === "event" && draft && isWebhookFamilyOrigin(draft.origin)) {
       // Uma regra (uma URL) por evento: um evento já usado fica com a URL dele.
-      const existing = webhookRuleForEvent(webhookRules, draft.eventName);
+      const source = webhookSourceOfOrigin(draft.origin);
+      const existing = webhookRuleForEvent(webhookRules, draft.eventName, source);
       if (existing) {
         setError(
           `${ruleEventLabelForOrigin(draft.origin, draft.eventName)} já tem a regra “${existing.conversionRule.name}”: use a URL dela.`,
         );
         return;
       }
-      if (!draft.name.trim()) patch({ name: webhookRuleName(draft.eventName) });
+      if (!draft.name.trim()) {
+        patch({ name: webhookRuleName(draft.eventName, source) });
+      }
       setStep("details");
       return;
     }
@@ -480,7 +500,8 @@ export function NewRuleFlow({
                   ? "URL de postback da Payt (exibida uma única vez)"
                   : draft?.origin === "automation_unnichat"
                     ? "URL da regra no Unnichat (exibida uma única vez)"
-                    : draft?.origin === "automation_webhook"
+                    : isWebhookFamilyOrigin(draft?.origin) ||
+                        draft?.origin === "automation_gohighlevel"
                       ? "URL da regra (exibida uma única vez)"
                       : "Endereço da automação (exibido uma única vez)"}
               </span>
@@ -506,6 +527,22 @@ export function NewRuleFlow({
                   draft.eventName,
                 )}
               />
+            ) : draft?.origin === "automation_gohighlevel" ? (
+              <ol className="action-note">
+                {goHighLevelSetupSteps(draft.eventName).map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+            ) : draft?.origin === "automation_xmax" ? (
+              <>
+                <p className="action-note">
+                  Use esta URL na automação da etapa no CRM da XMAX (uma URL por
+                  evento). A regra começa em observação: as chamadas aparecem em
+                  Eventos recebidos marcadas “Em observação” e nada vai para a
+                  Meta. O passo a passo fica em Gerenciar.
+                </p>
+                <XmaxPayloadExample />
+              </>
             ) : draft?.origin === "automation_webhook" ? (
               <p className="action-note">
                 Use esta URL no n8n ou no painel (POST com o JSON do lead). A
@@ -838,9 +875,15 @@ function EventStep({
   onChange: (eventName: ConversionEventNameDto) => void;
 }) {
   const definition = ruleOriginDefinition(draft.origin);
-  const webhook = draft.origin === "automation_webhook";
+  const webhook = isWebhookFamilyOrigin(draft.origin);
   const takenBy = (eventName: ConversionEventNameDto) =>
-    webhook ? webhookRuleForEvent(webhookRules, eventName) : null;
+    webhook
+      ? webhookRuleForEvent(
+          webhookRules,
+          eventName,
+          webhookSourceOfOrigin(draft.origin),
+        )
+      : null;
   if (
     draft.origin === "automation_payt" ||
     draft.origin === "automation_braip" ||
@@ -903,7 +946,13 @@ function EventStep({
       </label>
       <div className="provider-conversion-event-hint">
         <span className="micro-label">{accentEventCopy(metadata.label)}</span>
-        <small>{accentEventCopy(metadata.description)}</small>
+        <small>
+          {accentEventCopy(
+            draft.origin === "automation_xmax"
+              ? xmaxEventDescription(metadata.description)
+              : metadata.description,
+          )}
+        </small>
       </div>
       {/* Produção direta: toda regra nova já nasce enviando (menos o
           Webhook / n8n, que começa em observação). */}
@@ -912,7 +961,14 @@ function EventStep({
         eventName={definition.lockedEvent ?? draft.eventName}
         mode={webhook ? "observation" : "production"}
       />
-      {webhook ? (
+      {draft.origin === "automation_xmax" ? (
+        <p className="action-note">
+          A automação da etapa no CRM da XMAX chama a URL desta regra quando a
+          oportunidade entra na etapa. Vale para os leads de qualquer número
+          conectado; o evento enviado à Meta é o escolhido aqui. Uma regra por
+          evento.
+        </p>
+      ) : webhook ? (
         <p className="action-note">
           O n8n, o painel ou o robô chama a URL desta regra quando o evento
           acontece. Vale para os leads de qualquer número conectado; o evento
@@ -1028,6 +1084,11 @@ export function ScopeStep({
         <p className="action-note">
           Cada número do ROI Chat tem a própria URL, que já recebe a entrada e
           a compra: a compra de um número nunca vale para outro.
+        </p>
+      ) : automation && draft.origin === "automation_gohighlevel" ? (
+        <p className="action-note">
+          Uma URL por regra serve para todas as localizações do GoHighLevel: o
+          número é o da localização que o Workflow envia, nunca de outra.
         </p>
       ) : automation ? (
         <p className="action-note">
@@ -1198,8 +1259,8 @@ export function ScopeStep({
 
       {wrongAuthor.length > 0 ? (
         <p className="action-note">
-          Mensagens do contato só são lidas na Umbler; os números das outras
-          plataformas ficam de fora enquanto “Quem pode enviar” for “Somente
+          Mensagens do contato só são lidas na Umbler e na Uazapi; os números
+          das outras plataformas ficam de fora enquanto “Quem pode enviar” for “Somente
           contato”.
         </p>
       ) : null}
@@ -1217,18 +1278,25 @@ export function ScopeStep({
 export function ValueFields({
   draft,
   onChange,
+  fallback = false,
 }: {
   draft: RuleDraft;
   onChange: (update: Partial<RuleDraft>) => void;
+  /** GoHighLevel: o valor vem da oportunidade; este é só a reserva. */
+  fallback?: boolean;
 }) {
   if (!conversionEventCarriesValue(draft.eventName)) return null;
-  const required = conversionEventRequiresValue(draft.eventName);
+  const required = !fallback && conversionEventRequiresValue(draft.eventName);
 
   return (
     <div className="conversion-field-row">
       <label className="conversion-field">
         <span className="field-label">
-          {required ? "Valor médio" : "Valor médio (opcional)"}
+          {fallback
+            ? "Valor fixo de reserva (opcional)"
+            : required
+              ? "Valor médio"
+              : "Valor médio (opcional)"}
         </span>
         <input
           value={draft.averageValue}
@@ -1557,6 +1625,28 @@ function DetailsStep({
         </>
       ) : null}
 
+      {draft.origin === "automation_gohighlevel" ? (
+        <>
+          <ValueFields
+            draft={draft}
+            onChange={onChange}
+            fallback={draft.ghlStage !== null}
+          />
+          <GhlStagePicker
+            connectionId={boundConnectionId}
+            value={draft.ghlStage}
+            onChange={(ghlStage) => onChange({ ghlStage })}
+            load={loadGhlPipelinesAction}
+            disabled={disabled}
+          />
+          <p className="action-note">
+            Depois de criar, você recebe a URL desta regra.{" "}
+            {goHighLevelWebhookInstruction}, na etapa que marca o evento. Só
+            conta o contato que veio de um anúncio.
+          </p>
+        </>
+      ) : null}
+
       {draft.origin === "automation_roichat" ? (
         <RoichatPurchaseFields
           draft={draft}
@@ -1615,6 +1705,18 @@ function DetailsStep({
             subtotal). Moeda: real (BRL). Os itens do pedido (com order bump)
             vão junto para a Meta. As vendas chegam pela URL única da Yampi
             (uma para a conta toda), cadastrada no webhook da loja.
+          </p>
+        </>
+      ) : null}
+
+      {draft.origin === "automation_xmax" ? (
+        <>
+          {/* XMAX CRM: sempre o valor fixo da regra (sem valor na chamada). */}
+          <ValueFields draft={draft} onChange={onChange} />
+          <p className="action-note">
+            Depois de criar, você recebe a URL desta regra para a automação da
+            etapa no CRM da XMAX. A XMAX não cria lead: só conta o contato que
+            veio do anúncio.
           </p>
         </>
       ) : null}
@@ -1691,7 +1793,9 @@ function DetailsStep({
         <div>
           <dt>Envio</dt>
           <dd>
-            {draft.origin === "automation_webhook"
+            {isObservationOnlyOrigin(draft.origin)
+              ? "Começa em observação: as chamadas aparecem em Eventos recebidos, na página do lead e no CRM com a marca “Em observação”, e nada vai para a Meta até a integração ser liberada."
+              : isWebhookFamilyOrigin(draft.origin)
               ? "Começa em observação: as chamadas aparecem em Eventos recebidos sem ir para a Meta. Depois de conferir, ative o envio."
               : "Já começa enviando: cada conversão reconhecida vai para a Meta pelo destino (pixel e página) de cada número."}
           </dd>
@@ -1717,6 +1821,8 @@ function SingleUrlAfterCreate({
   const [created, setCreated] = useState<IntegrationEndpointDto | null>(null);
   const endpoint = created ?? existing;
   const sales = isSalesPlatform(provider);
+  // GoHighLevel: one URL per rule (event), pasted in the Workflow's Webhook.
+  const gohighlevel = provider === "gohighlevel";
   const platform =
     provider === "braip" ? "Braip" : provider === "yampi" ? "Yampi" : "Payt";
   const label = sales
@@ -1725,15 +1831,25 @@ function SingleUrlAfterCreate({
       : provider === "yampi"
         ? "URL única da Yampi (cadastre no webhook da loja)"
         : "URL única da Payt (cole em Postback)"
-    : `URL do evento “${ruleEventLabelForOrigin(`automation_${provider}`, eventName)}”`;
+    : gohighlevel
+      ? `URL da regra “${ruleEventLabelForOrigin("automation_gohighlevel", eventName)}” (ação Webhook do Workflow)`
+      : `URL do evento “${ruleEventLabelForOrigin(`automation_${provider}`, eventName)}”`;
 
   return (
     <div className="integration-modal-note single-url-after-create">
-      <strong>{sales ? `URL única da ${platform}` : "URL do evento"}</strong>
+      <strong>
+        {sales
+          ? `URL única da ${platform}`
+          : gohighlevel
+            ? "URL da regra"
+            : "URL do evento"}
+      </strong>
       <p className="muted">
         {sales
           ? `A mesma URL vale para todas as regras e números da ${platform}. Se ela já está na ${platform}, não precisa fazer nada.`
-          : "A mesma URL vale para todos os números da conta. Cole na automação que marca este evento."}
+          : gohighlevel
+            ? `${goHighLevelWebhookInstruction}. Ela vale para todas as localizações conectadas.`
+            : "A mesma URL vale para todos os números da conta. Cole na automação que marca este evento."}
       </p>
       {endpoint ? (
         <IntegrationUrlBox
@@ -1748,7 +1864,13 @@ function SingleUrlAfterCreate({
           provider={provider}
           eventName={sales ? null : eventName}
           ensure={actions.ensure}
-          label={sales ? "Gerar URL única" : "Gerar URL do evento"}
+          label={
+            sales
+              ? "Gerar URL única"
+              : gohighlevel
+                ? "Gerar URL da regra"
+                : "Gerar URL do evento"
+          }
           onReady={setCreated}
         />
       )}
@@ -1798,6 +1920,9 @@ function RoichatPurchaseFields({
 }
 
 export function ruleCurrencyHint(origin: string): string {
+  if (origin === "automation_xmax") {
+    return "A moeda do valor fixo desta regra.";
+  }
   if (origin === "automation_webhook") {
     return "A moeda enviada na chamada vence; esta vale para o valor fixo e quando ela não vier.";
   }

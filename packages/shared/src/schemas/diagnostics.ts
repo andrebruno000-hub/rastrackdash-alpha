@@ -22,7 +22,9 @@ export const diagnosticSources = [
   "braip",
   "roichat",
   "yampi",
-  "webhook"
+  "webhook",
+  "gohighlevel",
+  "xmax"
 ] as const;
 export const diagnosticSeverities = [
   "info",
