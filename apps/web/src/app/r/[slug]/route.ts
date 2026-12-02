@@ -37,11 +37,11 @@ function encodeZeroWidth(text: string): string {
 
 function selectTenantAttendant(tenant: GoogleTenantConfig): TenantAttendant | null {
   const validAttendants = (tenant.attendants || []).filter(
-    (a) => Boolean(normalizeBrazilianPhone(a.phone))
+    (a: TenantAttendant) => Boolean(normalizeBrazilianPhone(a.phone))
   );
   if (validAttendants.length === 0) return null;
 
-  const activeAttendants = validAttendants.filter((a) => a.active !== false);
+  const activeAttendants = validAttendants.filter((a: TenantAttendant) => a.active !== false);
   const pool = activeAttendants.length > 0 ? activeAttendants : validAttendants;
 
   if (tenant.routingMode !== "roulette" || pool.length === 1) {
@@ -150,7 +150,7 @@ export async function GET(
         if (prevAttName) {
           reusedAttendant =
             (tenant.attendants || []).find(
-              (a) =>
+              (a: TenantAttendant) =>
                 Boolean(normalizeBrazilianPhone(a.phone)) &&
                 String(a.name || "").trim().toLowerCase() === prevAttName
             ) || null;
