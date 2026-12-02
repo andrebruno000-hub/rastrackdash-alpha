@@ -1625,7 +1625,7 @@ export async function POST(request: NextRequest) {
       };
       writeJsonAtomic(getTenantFilePath(tenant.slug, "uazapi_config"), payload);
 
-      const updatedAttendants = tenant.attendants.map((att, idx) => {
+      const updatedAttendants = tenant.attendants.map((att: any, idx: number) => {
         if (tenant.routingMode === "single" && idx === 0) {
           return { ...att, uazapiToken: nextSingle || undefined };
         }
