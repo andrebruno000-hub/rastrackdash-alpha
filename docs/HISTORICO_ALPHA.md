@@ -5,6 +5,21 @@
 
 ---
 
+## [2026-12-02] — Atribuição Real de Atendente, Venda Manual na Fila OCI, Busca Flexível de Telefone & Blindagem TypeScript Strict (Google Ads)
+
+### Incidentes e necessidades observadas
+1. **Divergência de atendente na roleta (`/r/[slug]`):** Cliques duplos do mesmo visitante ou pré-carregamento (`prefetch`) do navegador podiam girar a roleta duas vezes para o mesmo `gclid`, registrando o pré-lead com um atendente (ex.: Sérgio) enquanto a conversa real acontecia no WhatsApp de outro atendente (ex.: Josi).
+2. **Lançamento manual de venda e troca de atendente sem F12:** Necessidade de trocar o atendente responsável e lançar/corrigir vendas manualmente direto na tabela de Leads e no Kanban, enfileirando automaticamente a conversão `compra_realizada` para o Google Ads OCI.
+3. **Busca de telefone rígida:** O campo de busca exigia apenas números contínuos, não encontrando quando o usuário colava formatos como `21 98894-5988` ou `( 21 ) 98894-5988`.
+4. **Falha de build no Dokploy (`Type error` / `noImplicitAny`):** O build do Next.js falhava caso `GoogleLeadEvent` em `page.tsx` não estivesse sincronizado com `sentStages` ou caso callbacks em `route.ts` não tivessem tipagem explícita nos parâmetros.
+
+### Correções aplicadas
+- **`apps/web/src/app/r/[slug]/route.ts`:** Bloqueio de `prefetch`/`prerender` (`204 No Content`) e reutilização do mesmo atendente quando o mesmo `gclid` já possui clique registrado.
+- **`apps/web/src/app/api/webhooks/google-whatsapp/route.ts` e `apps/web/src/app/api/google-ads/leads/route.ts`:** Soberania do atendente real dono da instância Uazapi que recebeu a conversa (respeitando `manualAttendantOverride`), suporte a troca manual de atendente via `PATCH` e reenfileiramento automático (`status = "queued"`) para vendas manuais ainda não enviadas ao Google Ads OCI.
+- **`apps/web/src/app/(app)/google-ads/page.tsx` e Portal do Cliente:** Seletor inline de atendente, botão **`$ Venda`** com input rápido em R$, interface `GoogleLeadEvent` completa com `sentStages` e busca inteligente de telefone que ignora espaços, parênteses, hifens, DDI `55` e diferenças de 9º dígito.
+
+---
+
 ## [2026-11-19] — Correção "Rota Meta indisponível" & Recuperação Automática de Conversões Bloqueadas (Meta CAPI)
 
 ### Incidente observado
