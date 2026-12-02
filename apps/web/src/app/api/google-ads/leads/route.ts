@@ -619,29 +619,46 @@ async function autoReconcileUazapiIfConfigured(
         const tracking = text ? extractTrackingTag(text) : null;
         if (tracking?.gclid) {
           const gclid = tracking.gclid;
-          const idx = leads.findIndex(
-            (l: any) => l.gclid === gclid || (l.id && l.id.includes(gclid.slice(0, 15)))
+          let idx = leads.findIndex(
+            (l: any) =>
+              (l.gclid === gclid || (l.id && l.id.includes(gclid.slice(0, 15)))) &&
+              normalizeText(l.attendantName || "") === normalizeText(inst.name || "")
           );
+          if (idx === -1) {
+            idx = leads.findIndex(
+              (l: any) => l.gclid === gclid || (l.id && l.id.includes(gclid.slice(0, 15)))
+            );
+          }
           const pushName = msg?._chatName || msg?.pushName || msg?.senderName || "";
 
           if (idx !== -1) {
-            if (
+            const needsInitialLink =
               !leads[idx].firstMessageAt ||
               /aguardando/i.test(String(leads[idx].leadPhone || "")) ||
-              leads[idx].stage === "clique_anuncio"
-            ) {
-              leads[idx].leadPhone = cleanPhone;
-              if (pushName) leads[idx].leadName = pushName;
-              if (leads[idx].stage !== "orcamento_enviado" && leads[idx].stage !== "compra_realizada") {
-                leads[idx].stage = "conversa_iniciada";
-                leads[idx].conversionType = "conversa_iniciada";
+              leads[idx].stage === "clique_anuncio";
+            const needsAttendantSync =
+              Boolean(inst.name) &&
+              !leads[idx].manualAttendantOverride &&
+              normalizeText(leads[idx].attendantName || "") !== normalizeText(inst.name);
+
+            if (needsInitialLink || needsAttendantSync) {
+              if (needsInitialLink) {
+                leads[idx].leadPhone = cleanPhone;
+                if (pushName) leads[idx].leadName = pushName;
+                if (leads[idx].stage !== "orcamento_enviado" && leads[idx].stage !== "compra_realizada") {
+                  leads[idx].stage = "conversa_iniciada";
+                  leads[idx].conversionType = "conversa_iniciada";
+                }
+                if (!leads[idx].firstMessageAt) leads[idx].firstMessageAt = msgIso;
+                if (tracking.keyword) leads[idx].keyword = tracking.keyword;
+                if (tracking.campaign) leads[idx].campaign = tracking.campaign;
+                if (tracking.adGroup) leads[idx].adGroup = tracking.adGroup;
+                leads[idx].recoveredFromUazapi = true;
               }
-              if (!leads[idx].firstMessageAt) leads[idx].firstMessageAt = msgIso;
+              if (needsAttendantSync) {
+                leads[idx].attendantName = inst.name;
+              }
               leads[idx].updatedAt = new Date().toISOString();
-              if (tracking.keyword) leads[idx].keyword = tracking.keyword;
-              if (tracking.campaign) leads[idx].campaign = tracking.campaign;
-              if (tracking.adGroup) leads[idx].adGroup = tracking.adGroup;
-              leads[idx].recoveredFromUazapi = true;
               leadsChanged = true;
               updatedCount++;
               instUpdated++;
@@ -697,6 +714,9 @@ async function autoReconcileUazapiIfConfigured(
           if (matchedPurchase && leads[leadIdx].stage !== "compra_realizada") {
             const val = extractMonetaryValue(text);
             if (!leads[leadIdx].firstMessageAt) leads[leadIdx].firstMessageAt = msgIso;
+            if (inst.name && !leads[leadIdx].manualAttendantOverride) {
+              leads[leadIdx].attendantName = inst.name;
+            }
             leads[leadIdx].stage = "compra_realizada";
             leads[leadIdx].conversionType = "compra_realizada";
             if (val !== null) leads[leadIdx].value = val;
@@ -1820,17 +1840,31 @@ export async function PATCH(request: NextRequest) {
     const prevStage = leads[index].stage;
     const prevValue = Number(leads[index].value || 0);
     const sentPurchase = leads[index].sentStages?.compra_realizada;
+    const nowIso = new Date().toISOString();
 
     if (stage) {
       leads[index].stage = stage;
       leads[index].conversionType = stage;
       if (stage !== "clique_anuncio" && !leads[index].firstMessageAt) {
-        leads[index].firstMessageAt = new Date().toISOString();
+        leads[index].firstMessageAt = nowIso;
+      }
+      if (stage === "orcamento_enviado" && !leads[index].quotedAt) {
+        leads[index].quotedAt = nowIso;
+      }
+      if (stage === "compra_realizada") {
+        if (!leads[index].purchasedAt) leads[index].purchasedAt = nowIso;
+        if (!sentPurchase?.sentAt) {
+          leads[index].status = "queued";
+          leads[index].ociError = null;
+        }
       }
     }
     if (value !== undefined) leads[index].value = Number(value);
-    if (attendantName) leads[index].attendantName = attendantName;
-    leads[index].updatedAt = new Date().toISOString();
+    if (attendantName) {
+      leads[index].attendantName = String(attendantName).trim();
+      leads[index].manualAttendantOverride = true;
+    }
+    leads[index].updatedAt = nowIso;
 
     if (sentPurchase?.orderId) {
       const nextStage = leads[index].stage;
@@ -1842,7 +1876,7 @@ export async function PATCH(request: NextRequest) {
           conversionAction: sentPurchase.conversionAction,
           previousValue: prevValue,
           newValue: 0,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         };
       } else if (nextStage === "compra_realizada" && value !== undefined && nextVal !== prevValue) {
         leads[index].pendingConversionAdjustment = {
@@ -1851,12 +1885,28 @@ export async function PATCH(request: NextRequest) {
           conversionAction: sentPurchase.conversionAction,
           previousValue: prevValue,
           newValue: nextVal,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         };
       }
     }
 
     writeTenantLeads(tenant.slug, leads);
+
+    if (stage === "compra_realizada" && (prevStage !== "compra_realizada" || Number(value ?? prevValue) !== prevValue)) {
+      appendTenantAudit(tenant.slug, {
+        id: `audit_manual_sale_${Date.now()}`,
+        leadPhone: leads[index].leadPhone || "",
+        leadName: leads[index].leadName || "Cliente WhatsApp",
+        action: "compra_realizada",
+        detectedPhrase: `Venda registrada manualmente no painel (R$ ${Number(leads[index].value || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2 })})`,
+        value: Number(leads[index].value || 0),
+        attendant: leads[index].attendantName || "Atendimento",
+        gclid: leads[index].gclid || "sem_gclid",
+        timestamp: nowIso,
+        statusOci: sentPurchase?.sentAt ? "sent" : "queued",
+      });
+    }
+
     return NextResponse.json({ success: true, lead: leads[index] });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || "Erro interno" }, { status: 500 });
