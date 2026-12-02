@@ -1562,20 +1562,81 @@ export default function GoogleAdsPage() {
     } catch {}
   };
 
-  // Movimentação do Funil via PATCH
+  const parseManualSaleInput = (raw: string): number => {
+    const cleaned = String(raw || "").replace(/[^\d.,]/g, "").trim();
+    if (!cleaned) return 0;
+    const normalized =
+      cleaned.includes(",") && cleaned.includes(".")
+        ? cleaned.replace(/\./g, "").replace(",", ".")
+        : cleaned.includes(",")
+          ? cleaned.replace(",", ".")
+          : cleaned;
+    const val = parseFloat(normalized);
+    return isNaN(val) ? 0 : val;
+  };
+
+  // Movimentação do Funil e Registro Manual de Venda via PATCH
   const updateLeadStage = async (id: string, newStage: GoogleLeadEvent["stage"], value?: number) => {
     setLeadEvents((prev) =>
-      prev.map((l) => (l.id === id ? { ...l, stage: newStage, value: value !== undefined ? value : l.value } : l))
+      prev.map((l) =>
+        l.id === id
+          ? {
+              ...l,
+              stage: newStage,
+              conversionType: newStage,
+              value: value !== undefined ? value : l.value,
+              status:
+                newStage === "compra_realizada" && !l.sentStages?.compra_realizada?.sentAt
+                  ? "queued"
+                  : l.status,
+            }
+          : l
+      )
     );
 
     try {
-      await fetch(`/api/google-ads/leads?client=${encodeURIComponent(activeTenantSlug)}`, {
+      const res = await fetch(`/api/google-ads/leads?client=${encodeURIComponent(activeTenantSlug)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, stage: newStage, value, clientSlug: activeTenantSlug }),
       });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.lead) {
+          setLeadEvents((prev) => prev.map((l) => (l.id === id ? { ...l, ...data.lead } : l)));
+        }
+        if (newStage === "compra_realizada") {
+          void fetchOciDiagnostics(false);
+        }
+      }
     } catch (err) {
       console.error("Falha ao atualizar etapa do lead:", err);
+    }
+  };
+
+  // Troca Manual de Atendente via PATCH (com trava contra sobrescrita automática)
+  const updateLeadAttendant = async (id: string, newAttendantName: string) => {
+    const cleanName = String(newAttendantName || "").trim();
+    if (!cleanName) return;
+
+    setLeadEvents((prev) =>
+      prev.map((l) => (l.id === id ? { ...l, attendantName: cleanName } : l))
+    );
+
+    try {
+      const res = await fetch(`/api/google-ads/leads?client=${encodeURIComponent(activeTenantSlug)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, attendantName: cleanName, clientSlug: activeTenantSlug }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.lead) {
+          setLeadEvents((prev) => prev.map((l) => (l.id === id ? { ...l, ...data.lead } : l)));
+        }
+      }
+    } catch (err) {
+      console.error("Falha ao atualizar atendente do lead:", err);
     }
   };
 
@@ -3180,7 +3241,7 @@ export default function GoogleAdsPage() {
                     fontSize: "12px",
                   }}
                 >
-                  <strong>Atenção antes de limpar:</strong> {temporalCleanupPreview.sentPurchasesCount} registro(s) abaixo já tiveram <strong>Compra enviada ao Google Ads OCI</strong>. Vá primeiro em <strong>Central OCI → Ajustes de Conversões Enviadas</strong> e clique em <strong>Estornar (RETRACT)</strong> nesses registros para cancelar o valor lá no Google Ads antes de confirmar esta limpeza.
+                  <strong>Atenção antes de limpar:</strong> {temporalCleanupPreview.sentPurchasesCount} registro(s) abaixo já tiveram <strong>Compra enviada ao Google Ads OCI</strong>. Vá primeiro em <strong>6. Inteligência & Decisão (BI) → 4. Anúncios & Ajustes RESTATE/RETRACT → Ajustes de Conversões Enviadas</strong> e clique em <strong>Estornar (RETRACT)</strong> nesses registros para cancelar o valor lá no Google Ads antes de confirmar esta limpeza.
                 </div>
               )}
 
@@ -3355,20 +3416,35 @@ export default function GoogleAdsPage() {
                         </td>
 
                         <td style={{ padding: "10px 12px" }}>
-                          <span
+                          <select
+                            aria-label="Atendente do lead"
+                            title="Clique para trocar o atendente deste lead"
+                            value={event.attendantName || ""}
+                            onChange={(e) => updateLeadAttendant(event.id, e.target.value)}
                             style={{
                               background: event.attendantName.includes("Josi") ? "rgba(236, 72, 153, 0.15)" : "rgba(59, 130, 246, 0.15)",
                               color: event.attendantName.includes("Josi") ? "#f472b6" : "#60a5fa",
                               border: "1px solid",
-                              borderColor: event.attendantName.includes("Josi") ? "rgba(236, 72, 153, 0.3)" : "rgba(59, 130, 246, 0.3)",
-                              padding: "3px 8px",
+                              borderColor: event.attendantName.includes("Josi") ? "rgba(236, 72, 153, 0.35)" : "rgba(59, 130, 246, 0.35)",
+                              padding: "4px 8px",
                               borderRadius: "6px",
                               fontSize: "12px",
                               fontWeight: 600,
+                              cursor: "pointer",
+                              outline: "none",
                             }}
                           >
-                            {event.attendantName}
-                          </span>
+                            {Array.from(
+                              new Set([
+                                ...(attendantFilterOptions || []),
+                                ...(event.attendantName ? [event.attendantName] : []),
+                              ])
+                            ).map((name) => (
+                              <option key={name} value={name} style={{ background: "#0b1329", color: "#e2e8f0" }}>
+                                {name}
+                              </option>
+                            ))}
+                          </select>
                         </td>
 
                         <td style={{ padding: "10px 12px" }}>
@@ -3470,24 +3546,92 @@ export default function GoogleAdsPage() {
                         <td style={{ padding: "10px 12px", color: "#94a3b8", whiteSpace: "nowrap" }} title={event.occurredAt}>
                           {formatBrDateTime(event.occurredAt)}
                         </td>
-                        <td style={{ padding: "10px 12px", textAlign: "right" }}>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteLead(event.id)}
-                            title="Excluir este lead"
-                            style={{
-                              background: "rgba(239, 68, 68, 0.1)",
-                              border: "1px solid rgba(239, 68, 68, 0.2)",
-                              color: "#f87171",
-                              cursor: "pointer",
-                              padding: "4px 8px",
-                              borderRadius: "6px",
-                              display: "inline-flex",
-                              alignItems: "center",
-                            }}
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                        <td style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
+                          {closingSaleLeadId === event.id ? (
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", background: "#090f20", padding: "4px 6px", borderRadius: "7px", border: "1px solid rgba(16, 185, 129, 0.45)" }}>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={closingSaleValue}
+                                onChange={(e) => setClosingSaleValue(e.target.value)}
+                                placeholder="Ex: 3065,00"
+                                className="gads-input-field"
+                                style={{ width: "92px", padding: "4px 6px", fontSize: "11px" }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const val = parseManualSaleInput(closingSaleValue);
+                                  updateLeadStage(event.id, "compra_realizada", val);
+                                  setClosingSaleLeadId(null);
+                                }}
+                                style={{
+                                  background: "#059669",
+                                  border: "none",
+                                  color: "#fff",
+                                  borderRadius: "5px",
+                                  padding: "4px 8px",
+                                  fontSize: "11px",
+                                  fontWeight: 700,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Salvar R$
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setClosingSaleLeadId(null)}
+                                style={{ background: "transparent", border: "none", color: "#94a3b8", fontSize: "11px", cursor: "pointer", padding: "2px 4px" }}
+                              >
+                                X
+                              </button>
+                            </div>
+                          ) : (
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                              {stage !== "clique_anuncio" && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setClosingSaleLeadId(event.id);
+                                    setClosingSaleValue(event.value ? String(event.value) : "");
+                                  }}
+                                  title={stage === "compra_realizada" ? "Editar valor da venda (R$)" : "Registrar venda manual e colocar na fila Google Ads OCI"}
+                                  style={{
+                                    background: "rgba(16, 185, 129, 0.14)",
+                                    border: "1px solid rgba(16, 185, 129, 0.35)",
+                                    color: "#34d399",
+                                    cursor: "pointer",
+                                    padding: "4px 8px",
+                                    borderRadius: "6px",
+                                    fontSize: "11px",
+                                    fontWeight: 700,
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "3px",
+                                  }}
+                                >
+                                  <DollarSign size={12} /> {stage === "compra_realizada" ? "Editar R$" : "Venda"}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteLead(event.id)}
+                                title="Excluir este lead"
+                                style={{
+                                  background: "rgba(239, 68, 68, 0.1)",
+                                  border: "1px solid rgba(239, 68, 68, 0.2)",
+                                  color: "#f87171",
+                                  cursor: "pointer",
+                                  padding: "4px 8px",
+                                  borderRadius: "6px",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                }}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -3586,11 +3730,39 @@ export default function GoogleAdsPage() {
                   .filter((l) => getEffectiveStage(l) === "conversa_iniciada")
                   .map((lead) => (
                     <div key={lead.id} className="kanban-card">
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "6px" }}>
                         <strong style={{ color: "#fff", fontSize: "13px" }}>
                           {lead.leadName || "Lead em Atendimento"}
                         </strong>
-                        <span style={{ fontSize: "11px", color: "#64748b" }}>{lead.attendantName}</span>
+                        <select
+                          aria-label="Atendente"
+                          title="Trocar atendente"
+                          value={lead.attendantName || ""}
+                          onChange={(e) => updateLeadAttendant(lead.id, e.target.value)}
+                          style={{
+                            background: lead.attendantName.includes("Josi") ? "rgba(236, 72, 153, 0.15)" : "rgba(59, 130, 246, 0.15)",
+                            color: lead.attendantName.includes("Josi") ? "#f472b6" : "#60a5fa",
+                            border: "1px solid",
+                            borderColor: lead.attendantName.includes("Josi") ? "rgba(236, 72, 153, 0.35)" : "rgba(59, 130, 246, 0.35)",
+                            borderRadius: "5px",
+                            padding: "2px 6px",
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            outline: "none",
+                          }}
+                        >
+                          {Array.from(
+                            new Set([
+                              ...(attendantFilterOptions || []),
+                              ...(lead.attendantName ? [lead.attendantName] : []),
+                            ])
+                          ).map((name) => (
+                            <option key={name} value={name} style={{ background: "#0b1329", color: "#e2e8f0" }}>
+                              {name}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       <div style={{ color: "#94a3b8", fontSize: "12px", marginTop: "4px" }}>
                         <Phone size={11} style={{ display: "inline", marginRight: "4px" }} />
@@ -3627,34 +3799,102 @@ export default function GoogleAdsPage() {
                           </span>
                         </div>
                       )}
-                      <div style={{ display: "flex", justifyContent: "space-between", marginTop: "10px" }}>
-                        <button
-                          type="button"
-                          onClick={() => updateLeadStage(lead.id, "clique_anuncio")}
-                          style={{ background: "transparent", border: "none", color: "#64748b", fontSize: "11px", cursor: "pointer" }}
-                        >
-                          <ArrowLeft size={11} /> Voltar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateLeadStage(lead.id, "orcamento_enviado")}
-                          style={{
-                            background: "#1e293b",
-                            border: "1px solid #334155",
-                            color: "#c084fc",
-                            borderRadius: "6px",
-                            padding: "4px 8px",
-                            fontSize: "11px",
-                            fontWeight: 600,
-                            cursor: "pointer",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                          }}
-                        >
-                          Orçar <ArrowRight size={11} />
-                        </button>
-                      </div>
+                      {closingSaleLeadId === lead.id ? (
+                        <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "6px", background: "#090f20", padding: "8px", borderRadius: "6px", border: "1px solid rgba(16,185,129,0.4)" }}>
+                          <label style={{ fontSize: "11px", color: "#cbd5e1", fontWeight: 600 }}>Valor da Venda (R$):</label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={closingSaleValue}
+                            onChange={(e) => setClosingSaleValue(e.target.value)}
+                            placeholder="Ex: 3065,00"
+                            className="gads-input-field"
+                            style={{ padding: "5px 8px", fontSize: "12px" }}
+                          />
+                          <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+                            <button
+                              type="button"
+                              onClick={() => setClosingSaleLeadId(null)}
+                              style={{ background: "transparent", border: "none", color: "#94a3b8", fontSize: "11px", cursor: "pointer" }}
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const val = parseManualSaleInput(closingSaleValue);
+                                updateLeadStage(lead.id, "compra_realizada", val);
+                                setClosingSaleLeadId(null);
+                              }}
+                              style={{
+                                background: "#059669",
+                                border: "none",
+                                color: "#fff",
+                                borderRadius: "5px",
+                                padding: "4px 10px",
+                                fontSize: "11px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Confirmar R$
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginTop: "10px", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            onClick={() => updateLeadStage(lead.id, "clique_anuncio")}
+                            style={{ background: "transparent", border: "none", color: "#64748b", fontSize: "11px", cursor: "pointer" }}
+                          >
+                            <ArrowLeft size={11} /> Voltar
+                          </button>
+                          <div style={{ display: "inline-flex", gap: "6px" }}>
+                            <button
+                              type="button"
+                              onClick={() => updateLeadStage(lead.id, "orcamento_enviado")}
+                              style={{
+                                background: "#1e293b",
+                                border: "1px solid #334155",
+                                color: "#c084fc",
+                                borderRadius: "6px",
+                                padding: "4px 8px",
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                              }}
+                            >
+                              Orçar <ArrowRight size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setClosingSaleLeadId(lead.id);
+                                setClosingSaleValue(lead.value ? String(lead.value) : "");
+                              }}
+                              style={{
+                                background: "rgba(16, 185, 129, 0.2)",
+                                border: "1px solid rgba(16, 185, 129, 0.4)",
+                                color: "#34d399",
+                                borderRadius: "6px",
+                                padding: "4px 8px",
+                                fontSize: "11px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "3px",
+                              }}
+                            >
+                              <DollarSign size={11} /> Venda
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ))}
               </div>
@@ -3673,11 +3913,39 @@ export default function GoogleAdsPage() {
                   .filter((l) => getEffectiveStage(l) === "orcamento_enviado")
                   .map((lead) => (
                     <div key={lead.id} className="kanban-card">
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "6px" }}>
                         <strong style={{ color: "#fff", fontSize: "13px" }}>
                           {lead.leadName || "Lead"}
                         </strong>
-                        <span style={{ fontSize: "11px", color: "#64748b" }}>{lead.attendantName}</span>
+                        <select
+                          aria-label="Atendente"
+                          title="Trocar atendente"
+                          value={lead.attendantName || ""}
+                          onChange={(e) => updateLeadAttendant(lead.id, e.target.value)}
+                          style={{
+                            background: lead.attendantName.includes("Josi") ? "rgba(236, 72, 153, 0.15)" : "rgba(59, 130, 246, 0.15)",
+                            color: lead.attendantName.includes("Josi") ? "#f472b6" : "#60a5fa",
+                            border: "1px solid",
+                            borderColor: lead.attendantName.includes("Josi") ? "rgba(236, 72, 153, 0.35)" : "rgba(59, 130, 246, 0.35)",
+                            borderRadius: "5px",
+                            padding: "2px 6px",
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            outline: "none",
+                          }}
+                        >
+                          {Array.from(
+                            new Set([
+                              ...(attendantFilterOptions || []),
+                              ...(lead.attendantName ? [lead.attendantName] : []),
+                            ])
+                          ).map((name) => (
+                            <option key={name} value={name} style={{ background: "#0b1329", color: "#e2e8f0" }}>
+                              {name}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       <div style={{ color: "#94a3b8", fontSize: "12px", marginTop: "4px" }}>
                         <Phone size={11} style={{ display: "inline", marginRight: "4px" }} />
@@ -3716,10 +3984,11 @@ export default function GoogleAdsPage() {
                         <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "6px", background: "#090f20", padding: "8px", borderRadius: "6px", border: "1px solid rgba(16,185,129,0.4)" }}>
                           <label style={{ fontSize: "11px", color: "#cbd5e1", fontWeight: 600 }}>Valor da Venda (R$):</label>
                           <input
-                            type="number"
-                            step="0.01"
+                            type="text"
+                            inputMode="decimal"
                             value={closingSaleValue}
                             onChange={(e) => setClosingSaleValue(e.target.value)}
+                            placeholder="Ex: 3065,00"
                             className="gads-input-field"
                             style={{ padding: "5px 8px", fontSize: "12px" }}
                           />
@@ -3734,8 +4003,8 @@ export default function GoogleAdsPage() {
                             <button
                               type="button"
                               onClick={() => {
-                                const val = parseFloat(closingSaleValue.replace(",", "."));
-                                updateLeadStage(lead.id, "compra_realizada", isNaN(val) ? 0 : val);
+                                const val = parseManualSaleInput(closingSaleValue);
+                                updateLeadStage(lead.id, "compra_realizada", val);
                                 setClosingSaleLeadId(null);
                               }}
                               style={{
@@ -3804,17 +4073,48 @@ export default function GoogleAdsPage() {
                   .filter((l) => getEffectiveStage(l) === "compra_realizada")
                   .map((lead) => (
                     <div key={lead.id} className="kanban-card" style={{ borderColor: "rgba(16, 185, 129, 0.4)" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "6px" }}>
                         <strong style={{ color: "#fff", fontSize: "13px" }}>
                           {lead.leadName || "Cliente"}
                         </strong>
-                        <span style={{ fontSize: "11px", color: "#34d399", fontWeight: 700 }}>
+                        <span style={{ fontSize: "11px", color: "#34d399", fontWeight: 700, whiteSpace: "nowrap" }}>
                           {lead.value ? `R$ ${lead.value.toLocaleString("pt-BR")}` : "Vendido"}
                         </span>
                       </div>
-                      <div style={{ color: "#94a3b8", fontSize: "12px", marginTop: "4px" }}>
-                        <Phone size={11} style={{ display: "inline", marginRight: "4px" }} />
-                        {lead.leadPhone}
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginTop: "4px" }}>
+                        <span style={{ color: "#94a3b8", fontSize: "12px" }}>
+                          <Phone size={11} style={{ display: "inline", marginRight: "4px" }} />
+                          {lead.leadPhone}
+                        </span>
+                        <select
+                          aria-label="Atendente"
+                          title="Trocar atendente"
+                          value={lead.attendantName || ""}
+                          onChange={(e) => updateLeadAttendant(lead.id, e.target.value)}
+                          style={{
+                            background: lead.attendantName.includes("Josi") ? "rgba(236, 72, 153, 0.15)" : "rgba(59, 130, 246, 0.15)",
+                            color: lead.attendantName.includes("Josi") ? "#f472b6" : "#60a5fa",
+                            border: "1px solid",
+                            borderColor: lead.attendantName.includes("Josi") ? "rgba(236, 72, 153, 0.35)" : "rgba(59, 130, 246, 0.35)",
+                            borderRadius: "5px",
+                            padding: "2px 6px",
+                            fontSize: "10px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            outline: "none",
+                          }}
+                        >
+                          {Array.from(
+                            new Set([
+                              ...(attendantFilterOptions || []),
+                              ...(lead.attendantName ? [lead.attendantName] : []),
+                            ])
+                          ).map((name) => (
+                            <option key={name} value={name} style={{ background: "#0b1329", color: "#e2e8f0" }}>
+                              {name}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       <div style={{ background: "rgba(16, 185, 129, 0.1)", padding: "6px 8px", borderRadius: "6px", marginTop: "8px", fontSize: "11px", color: "#34d399" }}>
                         Venda confirmada no funil Google Ads
@@ -3844,15 +4144,81 @@ export default function GoogleAdsPage() {
                           Frase automática: “{lead.matchedRulePhrase}”
                         </div>
                       ) : null}
-                      <div style={{ display: "flex", justifyContent: "flex-start", marginTop: "8px" }}>
-                        <button
-                          type="button"
-                          onClick={() => updateLeadStage(lead.id, "orcamento_enviado")}
-                          style={{ background: "transparent", border: "none", color: "#64748b", fontSize: "11px", cursor: "pointer" }}
-                        >
-                          <ArrowLeft size={11} /> Voltar para Orçamento
-                        </button>
-                      </div>
+                      {closingSaleLeadId === lead.id ? (
+                        <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "6px", background: "#090f20", padding: "8px", borderRadius: "6px", border: "1px solid rgba(16,185,129,0.4)" }}>
+                          <label style={{ fontSize: "11px", color: "#cbd5e1", fontWeight: 600 }}>Atualizar Valor (R$):</label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={closingSaleValue}
+                            onChange={(e) => setClosingSaleValue(e.target.value)}
+                            placeholder="Ex: 3065,00"
+                            className="gads-input-field"
+                            style={{ padding: "5px 8px", fontSize: "12px" }}
+                          />
+                          <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+                            <button
+                              type="button"
+                              onClick={() => setClosingSaleLeadId(null)}
+                              style={{ background: "transparent", border: "none", color: "#94a3b8", fontSize: "11px", cursor: "pointer" }}
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const val = parseManualSaleInput(closingSaleValue);
+                                updateLeadStage(lead.id, "compra_realizada", val);
+                                setClosingSaleLeadId(null);
+                              }}
+                              style={{
+                                background: "#059669",
+                                border: "none",
+                                color: "#fff",
+                                borderRadius: "5px",
+                                padding: "4px 10px",
+                                fontSize: "11px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Salvar R$
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "8px" }}>
+                          <button
+                            type="button"
+                            onClick={() => updateLeadStage(lead.id, "orcamento_enviado")}
+                            style={{ background: "transparent", border: "none", color: "#64748b", fontSize: "11px", cursor: "pointer" }}
+                          >
+                            <ArrowLeft size={11} /> Voltar p/ Orçamento
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setClosingSaleLeadId(lead.id);
+                              setClosingSaleValue(lead.value ? String(lead.value) : "");
+                            }}
+                            style={{
+                              background: "rgba(16, 185, 129, 0.14)",
+                              border: "1px solid rgba(16, 185, 129, 0.35)",
+                              color: "#34d399",
+                              borderRadius: "6px",
+                              padding: "3px 8px",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "3px",
+                            }}
+                          >
+                            <DollarSign size={11} /> Editar R$
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))}
               </div>
