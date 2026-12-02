@@ -105,13 +105,20 @@ export async function GET(
     );
   }
 
-  const chosen = selectTenantAttendant(tenant);
-  const cleanPhone = chosen ? normalizeBrazilianPhone(chosen.phone) : "";
-  if (!chosen || !cleanPhone) {
-    return NextResponse.json(
-      { error: `Cliente "${tenant.name}" sem telefone de WhatsApp configurado.` },
-      { status: 400 }
-    );
+  // Ignora pré-carregamento silencioso de navegadores (prefetch/prerender) para não girar a roleta nem criar cliques fantasmas
+  const purposeHeader = String(
+    request.headers.get("sec-purpose") ||
+      request.headers.get("purpose") ||
+      request.headers.get("x-purpose") ||
+      request.headers.get("x-moz") ||
+      ""
+  ).toLowerCase();
+  if (
+    purposeHeader.includes("prefetch") ||
+    purposeHeader.includes("prerender") ||
+    purposeHeader.includes("preview")
+  ) {
+    return new NextResponse(null, { status: 204 });
   }
 
   const searchParams = request.nextUrl.searchParams;
@@ -128,11 +135,44 @@ export async function GET(
     searchParams.get("utm_adgroup") ||
     "";
 
+  // Se o mesmo GCLID já clicou antes, reutiliza o mesmo atendente e NÃO cria pré-lead duplicado nem gira a roleta
+  let reusedAttendant: TenantAttendant | null = null;
+  let alreadyRecordedSameGclid = false;
+  if (gclid) {
+    try {
+      const existingLeads = readTenantLeads(tenant.slug, tenant);
+      const prevLead = existingLeads.find(
+        (l: any) => l?.gclid === gclid || (l?.id && String(l.id).includes(gclid.slice(0, 15)))
+      );
+      if (prevLead) {
+        alreadyRecordedSameGclid = true;
+        const prevAttName = String(prevLead.attendantName || "").trim().toLowerCase();
+        if (prevAttName) {
+          reusedAttendant =
+            (tenant.attendants || []).find(
+              (a) =>
+                Boolean(normalizeBrazilianPhone(a.phone)) &&
+                String(a.name || "").trim().toLowerCase() === prevAttName
+            ) || null;
+        }
+      }
+    } catch {}
+  }
+
+  const chosen = reusedAttendant || selectTenantAttendant(tenant);
+  const cleanPhone = chosen ? normalizeBrazilianPhone(chosen.phone) : "";
+  if (!chosen || !cleanPhone) {
+    return NextResponse.json(
+      { error: `Cliente "${tenant.name}" sem telefone de WhatsApp configurado.` },
+      { status: 400 }
+    );
+  }
+
   // Só registra pré-lead (etapa Clique no Anúncio) se for clique real de anúncio Google
-  // e nunca grava o telefone do atendente como leadPhone
+  // e se ainda não existir registro com o mesmo GCLID
   const isRealGoogleAd = Boolean(gclid || keyword);
 
-  if (isRealGoogleAd) {
+  if (isRealGoogleAd && !alreadyRecordedSameGclid) {
     recordTenantClickLead(tenant, {
       id: gclid ? `g_${gclid.slice(0, 15)}_${Date.now()}` : `lead_${Date.now()}`,
       leadPhone: "Aguardando envio no WhatsApp...",
