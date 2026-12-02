@@ -239,10 +239,10 @@ function resolveTenantAttendantDisplay(
   tenant: GoogleTenantConfig,
   instanceName: string,
   ownerPhone?: string
-): string {
+): { name: string; confident: boolean } {
   const attendants = tenant.attendants || [];
   if (tenant.routingMode === "single" && attendants.length > 0) {
-    return attendants[0].name || tenant.name || "Atendimento";
+    return { name: attendants[0].name || tenant.name || "Atendimento", confident: true };
   }
 
   const normInst = normalizeText(instanceName);
@@ -250,7 +250,7 @@ function resolveTenantAttendantDisplay(
 
   if (cleanOwner) {
     const byPhone = attendants.find((a) => isSamePhone(a.phone, cleanOwner));
-    if (byPhone) return byPhone.name;
+    if (byPhone) return { name: byPhone.name, confident: true };
   }
 
   if (normInst) {
@@ -258,13 +258,13 @@ function resolveTenantAttendantDisplay(
       const n = normalizeText(a.name);
       return n && (normInst.includes(n) || n.includes(normInst));
     });
-    if (byName) return byName.name;
+    if (byName) return { name: byName.name, confident: true };
 
-    if (normInst.includes("sergio")) return "Sérgio";
-    if (normInst.includes("josi")) return "Josi";
+    if (normInst.includes("sergio")) return { name: "Sérgio", confident: true };
+    if (normInst.includes("josi")) return { name: "Josi", confident: true };
   }
 
-  return instanceName || attendants[0]?.name || "Atendimento";
+  return { name: instanceName || attendants[0]?.name || "Atendimento", confident: false };
 }
 
 function resolveWebhookTenant(
@@ -575,18 +575,33 @@ export async function POST(request: NextRequest) {
     if (!isLabelRelatedEvent && !fromMe && cleanPhone && !isTenantAttendantPhone(tenant, cleanPhone)) {
       const tracking = extractTrackingTag(messageText);
       const gclid = tracking?.gclid;
-      const resolvedAttendant = resolveTenantAttendantDisplay(tenant, instanceName, ownerPhone);
+      const resolvedAtt = resolveTenantAttendantDisplay(tenant, instanceName, ownerPhone);
+      const resolvedAttendant = resolvedAtt.name;
 
       // CAMADA 1: Vínculo Determinístico Exato (Tag Invisível / GCLID)
       if (gclid) {
-        const leadIndex = leads.findIndex(
-          (l: any) => l.gclid === gclid || (l.id && l.id.includes(gclid.slice(0, 15)))
-        );
+        // Prioriza registro que já pertence ao mesmo atendente real caso existam cliques duplicados do mesmo GCLID
+        let leadIndex = resolvedAtt.confident
+          ? leads.findIndex(
+              (l: any) =>
+                (l.gclid === gclid || (l.id && l.id.includes(gclid.slice(0, 15)))) &&
+                normalizeText(l.attendantName || "") === normalizeText(resolvedAttendant)
+            )
+          : -1;
+        if (leadIndex === -1) {
+          leadIndex = leads.findIndex(
+            (l: any) => l.gclid === gclid || (l.id && l.id.includes(gclid.slice(0, 15)))
+          );
+        }
 
         const nowIso = new Date().toISOString();
         if (leadIndex !== -1) {
           if (pushName) leads[leadIndex].leadName = pushName;
           leads[leadIndex].leadPhone = cleanPhone;
+          // Sempre sincroniza o atendente com o WhatsApp REAL que recebeu a mensagem do cliente
+          if (resolvedAtt.confident && !leads[leadIndex].manualAttendantOverride) {
+            leads[leadIndex].attendantName = resolvedAttendant;
+          }
           if (leads[leadIndex].stage !== "orcamento_enviado" && leads[leadIndex].stage !== "compra_realizada") {
             leads[leadIndex].stage = "conversa_iniciada";
             leads[leadIndex].conversionType = "conversa_iniciada";
@@ -664,7 +679,8 @@ export async function POST(request: NextRequest) {
       !isTenantAttendantPhone(tenant, cleanPhone) &&
       (matchedPurchasePhrase || matchedQuotePhrase || matchedPurchaseLabel || matchedQuoteLabel)
     ) {
-      const attendantName = resolveTenantAttendantDisplay(tenant, instanceName, ownerPhone);
+      const resolvedAtt2 = resolveTenantAttendantDisplay(tenant, instanceName, ownerPhone);
+      const attendantName = resolvedAtt2.name;
       let leadIndex = leads.findIndex((l: any) => isSamePhone(l.leadPhone, cleanPhone));
 
       // Resgate pontual Uazapi caso o webhook inicial do lead tenha se perdido
@@ -687,6 +703,9 @@ export async function POST(request: NextRequest) {
               leads[existingByGclid].leadName = pushName || recovered.leadName;
             }
             leads[existingByGclid].leadPhone = cleanPhone;
+            if ((recovered.attendantName || resolvedAtt2.confident) && !leads[existingByGclid].manualAttendantOverride) {
+              leads[existingByGclid].attendantName = recovered.attendantName || attendantName;
+            }
             if (!leads[existingByGclid].firstMessageAt) leads[existingByGclid].firstMessageAt = nowIso;
             if (recovered.keyword) leads[existingByGclid].keyword = recovered.keyword;
             if (recovered.campaign) leads[existingByGclid].campaign = recovered.campaign;
@@ -719,7 +738,10 @@ export async function POST(request: NextRequest) {
 
       if (leadIndex !== -1) {
         const lead = leads[leadIndex];
-        const finalAttendant = lead.attendantName || attendantName;
+        if (resolvedAtt2.confident && !lead.manualAttendantOverride) {
+          leads[leadIndex].attendantName = attendantName;
+        }
+        const finalAttendant = leads[leadIndex].attendantName || attendantName;
         const nowIso = new Date().toISOString();
 
         // Avalia COMPRA REALIZADA primeiro (prioridade máxima)
