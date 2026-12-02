@@ -78,6 +78,18 @@ interface GoogleLeadEvent {
   matchType?: string;
   adId?: string;
   pendingConversionAdjustment?: any;
+  sentStages?: Record<
+    string,
+    {
+      orderId?: string;
+      sentAt?: string;
+      conversionAction?: string;
+      value?: number;
+      retractedAt?: string;
+      sent?: boolean;
+    }
+  >;
+  manualAttendantOverride?: boolean;
 }
 
 interface ConversionRules {
