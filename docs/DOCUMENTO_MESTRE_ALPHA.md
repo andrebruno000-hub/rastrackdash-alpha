@@ -58,6 +58,25 @@ Apenas estes **5 arquivos** do upstream possuem customizações nossas e **DEVEM
 ### 3.2. Extração de Legendas de Mídia (`uazapi-webhook-parser.ts` + `webhooks.controller.ts`)
 - Mantém prioridade #1 para texto simples; usa fallback recursivo para legendas de PDF, imagem e vídeo; **nunca** lê `quotedMessage` / `contextInfo` como texto de regra (evita conversões falsas em respostas). Detalhes completos em `docs/PADRAO_MESTRE_LEGENDAS_MIDIA.md`.
 
+### 3.3. Padrão Google Ads: Atendente Real Uazapi, Anti-Prefetch por GCLID, Venda Manual OCI & Busca Flexível de Telefone
+- **Roleta `/r/[slug]` sem duplicar GCLID e sem girar em prefetch:**
+  - Ignora requisições de pré-carregamento silencioso de navegadores (`sec-purpose` / `purpose` / `x-purpose` / `x-moz` contendo `prefetch`, `prerender` ou `preview`), respondendo `204 No Content`.
+  - Se o mesmo `gclid` clicar mais de uma vez no botão de WhatsApp da LP, reutiliza o mesmo atendente já sorteado para aquele `gclid` sem girar a roleta e sem criar pré-lead duplicado.
+- **Atendente Real sempre soberano (Webhook + Reconciliação Uazapi):**
+  - Ao receber a conversa no WhatsApp (`/api/webhooks/google-whatsapp` ou sync retroativo em `/api/google-ads/leads`), o atendente real dono da instância Uazapi que recebeu a mensagem sempre prevalece sobre o pré-lead do clique, a menos que o gestor tenha travado manualmente (`manualAttendantOverride: true`).
+- **Troca Manual de Atendente + Lançamento Manual de Venda (`$ Venda`) direto na fila OCI:**
+  - Permite alterar o atendente clicando direto no nome na tabela de Leads ou no Kanban (gravando `manualAttendantOverride: true`) e lançar/editar o valor da venda no botão **`$ Venda`**.
+  - Sempre que um lead entra em `compra_realizada` (ou recebe valor de venda manual) e ainda não possui `sentStages.compra_realizada.sentAt`, seu status volta automaticamente para `status = "queued"` para entrar na fila do Google Ads OCI.
+- **Busca Flexível de Telefone (Normalização Automática):**
+  - Todos os campos de busca de leads normalizam dígitos (`replace(/\D/g, "")`), ignoram espaços, parênteses, hifens, barras e `+`, e fazem match independente do DDI `55` e da presença ou ausência do 9º dígito após o DDD (ex.: `(21) 98894-5988`, `21 98894-5988`, `552188945988`).
+
+### 3.4. Regra Obrigatória de Build Next.js / TypeScript Estrito (`--strict` / `noImplicitAny`)
+- O build de produção do Next.js (`apps/web`) no Dokploy roda com `strict: true` (`noImplicitAny`).
+- **Checklist antes de qualquer commit em `apps/web/**`:**
+  1. Todas as propriedades usadas no estado ou em `PATCH`/`POST` (como `sentStages` e `manualAttendantOverride`) devem estar declaradas na interface `GoogleLeadEvent` do próprio arquivo `page.tsx`.
+  2. Todos os callbacks de `.map()`, `.filter()`, `.find()` e `.some()` em rotas Next.js (`route.ts`) devem ter tipagem explícita nos parâmetros (ex.: `(att: any, idx: number) => ...`, `(a: TenantAttendant) => ...`, `(p: string) => ...`).
+  3. Sempre atualizar em conjunto os arquivos acoplados antes de dar Deploy no serviço **Web**.
+
 ---
 
 ## 4. Playbook Obrigatório ao Atualizar com Nova Versão do Autor (`v1.6.0+`)
@@ -76,3 +95,4 @@ Siga exatamente esta ordem para **nunca quebrar o projeto** ao atualizar o fork:
    - Abrir `/google-ads` e confirmar carregamento do painel e `/r/[slug]`.
    - Abrir **Integrações → Meta** e verificar conta ativa + destino configurado.
    - Abrir **Conversões → Últimas execuções** e confirmar que novas conversões (inclusive legenda de PDF) entram como **Enviadas** e nenhuma fica presa indefinidamente em **Rota Meta indisponível**.
+
