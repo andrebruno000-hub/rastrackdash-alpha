@@ -1936,10 +1936,30 @@ export default function GoogleAdsPage() {
         (!leadsEndDate || (eventDate && eventDate <= leadsEndDate));
 
       const term = filterKeyword.toLowerCase().trim();
+      const termDigits = filterKeyword.replace(/\D/g, "");
+      const termDigitsNoCountry =
+        termDigits.startsWith("55") && termDigits.length > 10 ? termDigits.slice(2) : termDigits;
+      const phoneRaw = String(event.leadPhone || "");
+      const phoneDigits = phoneRaw.replace(/\D/g, "");
+      const phoneDigitsNoCountry =
+        phoneDigits.startsWith("55") && phoneDigits.length > 10 ? phoneDigits.slice(2) : phoneDigits;
+
+      // Suporte a telefones com ou sem o nono dígito (ex.: 21 98894-5988 vs 21 8894-5988)
+      const stripNinthDigit = (d: string) =>
+        d.length === 11 && d[2] === "9" ? d.slice(0, 2) + d.slice(3) : d;
+
+      const matchesPhone =
+        phoneRaw.toLowerCase().includes(term) ||
+        (termDigits.length >= 3 &&
+          (phoneDigits.includes(termDigits) ||
+            phoneDigitsNoCountry.includes(termDigitsNoCountry) ||
+            (termDigitsNoCountry.length >= 8 &&
+              stripNinthDigit(phoneDigitsNoCountry).includes(stripNinthDigit(termDigitsNoCountry)))));
+
       const matchesSearch =
         !term ||
         (event.leadName && event.leadName.toLowerCase().includes(term)) ||
-        event.leadPhone.includes(term) ||
+        matchesPhone ||
         event.keyword.toLowerCase().includes(term) ||
         event.campaign.toLowerCase().includes(term) ||
         (event.campaignName && event.campaignName.toLowerCase().includes(term)) ||
