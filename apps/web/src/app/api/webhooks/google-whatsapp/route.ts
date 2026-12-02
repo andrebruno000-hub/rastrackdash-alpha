@@ -249,12 +249,12 @@ function resolveTenantAttendantDisplay(
   const cleanOwner = String(ownerPhone || "").replace(/\D/g, "");
 
   if (cleanOwner) {
-    const byPhone = attendants.find((a) => isSamePhone(a.phone, cleanOwner));
+    const byPhone = attendants.find((a: any) => isSamePhone(a.phone, cleanOwner));
     if (byPhone) return { name: byPhone.name, confident: true };
   }
 
   if (normInst) {
-    const byName = attendants.find((a) => {
+    const byName = attendants.find((a: any) => {
       const n = normalizeText(a.name);
       return n && (normInst.includes(n) || n.includes(normInst));
     });
@@ -318,7 +318,7 @@ function resolveWebhookTenant(
       const phones = getTenantAttendantPhones(t);
       if (
         ownerCandidates.some((owner) =>
-          phones.some((p) => isSamePhone(p, owner))
+          phones.some((p: string) => isSamePhone(p, owner))
         )
       ) {
         return { tenant: t };
