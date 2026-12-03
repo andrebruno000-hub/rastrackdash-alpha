@@ -93,6 +93,8 @@ export default function PublicosIaPage() {
 
   const [leadEvents, setLeadEvents] = useState<GoogleLeadEvent[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isSyncingHistory, setIsSyncingHistory] = useState<boolean>(false);
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
   const [activeAudienceTooltip, setActiveAudienceTooltip] = useState<string | null>(null);
   const [audienceDualNinthDigit, setAudienceDualNinthDigit] = useState<boolean>(true);
 
@@ -101,14 +103,37 @@ export default function PublicosIaPage() {
     [tenantsList, activeTenantSlug]
   );
 
-  const fetchTenantsAndLeads = async (slugToLoad: string) => {
-    setIsLoading(true);
+  const fetchTenantsAndLeads = async (slugToLoad: string, triggerDeepHistory = false) => {
+    if (triggerDeepHistory) {
+      setIsSyncingHistory(true);
+      setSyncFeedback(null);
+    } else {
+      setIsLoading(true);
+    }
     try {
-      const [tRes, lRes] = await Promise.all([
+      if (triggerDeepHistory) {
+        await fetch(`/api/google-ads/leads?client=${encodeURIComponent(slugToLoad)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "reconcile_uazapi",
+            deepPool: true,
+            clientSlug: slugToLoad,
+          }),
+        }).catch(() => null);
+      }
+
+      const [tRes, lRes, poolRes] = await Promise.all([
         fetch("/api/google-ads/tenants", { cache: "no-store" }).catch(() => null),
         fetch(`/api/google-ads/leads?client=${encodeURIComponent(slugToLoad)}`, {
           cache: "no-store",
         }).catch(() => null),
+        fetch(
+          `/api/google-ads/leads?type=audience_pool&client=${encodeURIComponent(slugToLoad)}${
+            triggerDeepHistory ? "&refresh=true" : ""
+          }`,
+          { cache: "no-store" }
+        ).catch(() => null),
       ]);
 
       if (tRes && tRes.ok) {
@@ -118,20 +143,59 @@ export default function PublicosIaPage() {
         }
       }
 
+      let baseLeads: GoogleLeadEvent[] = [];
       if (lRes && lRes.ok) {
         const lData = await lRes.json().catch(() => null);
-        if (lData && Array.isArray(lData.leads)) {
-          setLeadEvents(lData.leads);
+        if (Array.isArray(lData)) {
+          baseLeads = lData;
+        } else if (lData && Array.isArray(lData.leads)) {
+          baseLeads = lData.leads;
         }
+      }
+
+      let poolLeads: GoogleLeadEvent[] = [];
+      if (poolRes && poolRes.ok) {
+        const pData = await poolRes.json().catch(() => null);
+        if (Array.isArray(pData)) {
+          poolLeads = pData;
+        } else if (pData && Array.isArray(pData.leads)) {
+          poolLeads = pData.leads;
+        }
+      }
+
+      // Mescla a base histórica do Google Ads (leads.json) com o pool histórico do WhatsApp/Uazapi (Meta + Google)
+      const mergedMap = new Map<string, GoogleLeadEvent>();
+      for (const item of [...baseLeads, ...poolLeads]) {
+        if (!item || !item.id) continue;
+        mergedMap.set(item.id, item);
+      }
+      const finalLeads = Array.from(mergedMap.values());
+      setLeadEvents(finalLeads);
+
+      if (triggerDeepHistory) {
+        setSyncFeedback(
+          `Histórico sincronizado com sucesso (${finalLeads.length} registro(s) analisados para ${slugToLoad.toUpperCase()}).`
+        );
+        setTimeout(() => setSyncFeedback(null), 5000);
       }
     } catch {
     } finally {
       setIsLoading(false);
+      setIsSyncingHistory(false);
     }
   };
 
   useEffect(() => {
-    fetchTenantsAndLeads(activeTenantSlug);
+    if (typeof window !== "undefined") {
+      const fromUrl = new URLSearchParams(window.location.search).get("client");
+      const saved = localStorage.getItem("alpha_google_active_tenant");
+      const resolved = slugifyClientName(fromUrl || saved || activeTenantSlug) || "cnac";
+      if (resolved !== activeTenantSlug) {
+        setActiveTenantSlug(resolved);
+        return;
+      }
+    }
+    fetchTenantsAndLeads(activeTenantSlug, false);
   }, [activeTenantSlug]);
 
   const handleSelectTenant = (slug: string) => {
@@ -152,10 +216,12 @@ export default function PublicosIaPage() {
     if (!phone) return false;
     const digits = phone.replace(/\D/g, "");
     if (!digits) return false;
-    const attPhones = (activeTenant?.attendants || []).map((a: TenantAttendant) =>
-      String(a.phone || "").replace(/\D/g, "")
+    const attPhones = (activeTenant?.attendants || [])
+      .map((a: TenantAttendant) => String(a.phone || "").replace(/\D/g, ""))
+      .filter((ap: string) => ap.length >= 8);
+    return attPhones.some(
+      (ap: string) => digits === ap || (digits.length >= 8 && ap.length >= 8 && digits.slice(-8) === ap.slice(-8))
     );
-    return attPhones.some((ap: string) => ap && (digits === ap || digits.endsWith(ap.slice(-8))));
   };
 
   const getEffectiveStage = (
@@ -719,8 +785,31 @@ export default function PublicosIaPage() {
 
             <button
               type="button"
-              onClick={() => fetchTenantsAndLeads(activeTenantSlug)}
-              disabled={isLoading}
+              onClick={() => fetchTenantsAndLeads(activeTenantSlug, true)}
+              disabled={isLoading || isSyncingHistory}
+              title="Varre as conversas e etiquetas históricas das instâncias WhatsApp (Uazapi) deste cliente para capturar contatos antigos da Meta Ads e Google Ads"
+              style={{
+                background: "#059669",
+                border: "1px solid #10b981",
+                color: "#ffffff",
+                borderRadius: "8px",
+                padding: "7px 12px",
+                fontSize: "12px",
+                fontWeight: 700,
+                cursor: isLoading || isSyncingHistory ? "wait" : "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              <MessageSquare size={13} />{" "}
+              {isSyncingHistory ? "Varrendo Histórico WhatsApp..." : "Puxar Histórico WhatsApp (Meta + Google)"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => fetchTenantsAndLeads(activeTenantSlug, false)}
+              disabled={isLoading || isSyncingHistory}
               style={{
                 background: "#1e293b",
                 border: "1px solid #334155",
@@ -739,6 +828,22 @@ export default function PublicosIaPage() {
             </button>
           </div>
         </div>
+
+        {syncFeedback && (
+          <div
+            style={{
+              background: "rgba(16, 185, 129, 0.14)",
+              border: "1px solid rgba(16, 185, 129, 0.4)",
+              color: "#6ee7b7",
+              borderRadius: "8px",
+              padding: "8px 12px",
+              fontSize: "12px",
+              fontWeight: 700,
+            }}
+          >
+            ✓ {syncFeedback}
+          </div>
+        )}
 
         <div
           style={{
