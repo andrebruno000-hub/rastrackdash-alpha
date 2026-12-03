@@ -484,6 +484,26 @@ export function AppShell({
               </span>
               <span className="nav-text">Google Ads</span>
             </Link>
+            <Link
+              className={
+                pathname === "/publicos-ia" || pathname.startsWith("/publicos-ia/")
+                  ? "active"
+                  : undefined
+              }
+              href="/publicos-ia"
+              aria-current={
+                pathname === "/publicos-ia" || pathname.startsWith("/publicos-ia/")
+                  ? "page"
+                  : undefined
+              }
+              title="Central de Públicos IA (Meta Ads & Google Ads)"
+              onClick={closeMobileMenu}
+            >
+              <span className="nav-icon" aria-hidden="true">
+                <UsersRound size={17} strokeWidth={2.1} />
+              </span>
+              <span className="nav-text">Públicos IA</span>
+            </Link>
           </nav>
         </div>
 
@@ -553,8 +573,11 @@ export function AppShell({
             </form>
           </div>
         ) : null}
-        {/* The CRM board and Google Ads module refresh themselves independently. */}
-        {workspace && !pathname.startsWith("/crm") && !pathname.startsWith("/google-ads") ? (
+        {/* The CRM board, Google Ads and Audience IA modules refresh themselves independently. */}
+        {workspace &&
+        !pathname.startsWith("/crm") &&
+        !pathname.startsWith("/google-ads") &&
+        !pathname.startsWith("/publicos-ia") ? (
           <DataAutoRefresh source={dataSource ?? null} />
         ) : null}
         {children}
