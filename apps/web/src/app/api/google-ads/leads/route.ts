@@ -1500,6 +1500,225 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  if (type === "audience_pool") {
+    const forceRefresh = searchParams.get("refresh") === "true";
+    const googleLeads = readTenantLeads(tenant.slug, tenant);
+    const poolFile = getTenantFilePath(tenant.slug, "leads").replace(
+      /leads\.json$/,
+      "audience_uazapi_pool.json"
+    );
+    const storedPool = readJsonSafe<{ lastSyncAt?: string; leads?: any[] }>(poolFile, {
+      leads: [],
+    });
+    let poolLeads: any[] = Array.isArray(storedPool?.leads) ? storedPool.leads : [];
+    const poolAgeMs = storedPool?.lastSyncAt
+      ? Date.now() - new Date(storedPool.lastSyncAt).getTime()
+      : Infinity;
+
+    if (forceRefresh || poolLeads.length === 0 || poolAgeMs > 10 * 60 * 1000) {
+      try {
+        const cfg = getTenantResolvedUazapi(tenant);
+        if (cfg.source !== "none" && cfg.instances.length > 0) {
+          const rules = readTenantRules(tenant.slug);
+          const byPhone = new Map<string, any>();
+          const normalizeKey = (p: string): string => {
+            let d = String(p || "").replace(/\D/g, "");
+            if (d.startsWith("55") && d.length > 10) d = d.slice(2);
+            if (d.length === 11 && d[2] === "9") d = d.slice(0, 2) + d.slice(3);
+            return d;
+          };
+
+          for (const existing of poolLeads) {
+            const k = normalizeKey(existing?.leadPhone || "");
+            if (k.length >= 8) byPhone.set(k, existing);
+          }
+
+          const rank: Record<string, number> = {
+            conversa_iniciada: 1,
+            orcamento_enviado: 2,
+            compra_realizada: 3,
+          };
+
+          for (const inst of cfg.instances) {
+            const res = await fetchUazapiRecentMessages(cfg.baseUrl, inst.token, true);
+            if (!res.ok) continue;
+
+            for (const chat of res.chats) {
+              const cleanPhone = extractCleanPhoneFromCandidates([
+                chat?.phone,
+                chat?.wa_fastid,
+                chat?.wa_chatid,
+                chat?.chatid,
+                chat?.id,
+              ]);
+              if (!cleanPhone || isTenantAttendantPhone(tenant, cleanPhone)) continue;
+              const key = normalizeKey(cleanPhone);
+              if (key.length < 8) continue;
+
+              const chatLabels = extractUazapiChatLabels(chat);
+              const matchedBuyLabel = matchRuleLabel(chatLabels, rules.purchase.labels);
+              const matchedQuoteLabel = matchRuleLabel(chatLabels, rules.quote.labels);
+              const stageFromLabel: "conversa_iniciada" | "orcamento_enviado" | "compra_realizada" =
+                matchedBuyLabel
+                  ? "compra_realizada"
+                  : matchedQuoteLabel
+                    ? "orcamento_enviado"
+                    : "conversa_iniciada";
+
+              const chatName = String(chat?.name || chat?.wa_name || "Cliente WhatsApp").trim();
+              const prev = byPhone.get(key);
+              const nowIso = new Date().toISOString();
+
+              if (!prev) {
+                byPhone.set(key, {
+                  id: `pool_${key}`,
+                  leadName: chatName,
+                  leadPhone: cleanPhone,
+                  attendantName: inst.name,
+                  keyword: "Histórico WhatsApp (Meta / Google)",
+                  campaign: "Histórico WhatsApp",
+                  adGroup: inst.name || "Geral",
+                  gclid: "sem_gclid",
+                  conversionType: stageFromLabel,
+                  stage: stageFromLabel,
+                  status: "sent",
+                  occurredAt: nowIso,
+                  firstMessageAt: nowIso,
+                  quotedAt: stageFromLabel === "orcamento_enviado" ? nowIso : undefined,
+                  purchasedAt: stageFromLabel === "compra_realizada" ? nowIso : undefined,
+                });
+              } else if ((rank[stageFromLabel] || 1) > (rank[prev.stage] || 1)) {
+                prev.stage = stageFromLabel;
+                prev.conversionType = stageFromLabel;
+                if (stageFromLabel === "orcamento_enviado" && !prev.quotedAt) prev.quotedAt = nowIso;
+                if (stageFromLabel === "compra_realizada" && !prev.purchasedAt) prev.purchasedAt = nowIso;
+              }
+            }
+
+            const ordered = [...res.messages].sort(
+              (a, b) => parseUazapiTimestampMs(a) - parseUazapiTimestampMs(b)
+            );
+
+            for (const msg of ordered) {
+              const rawChatGroupCheck = String(
+                msg?.chatid || msg?.wa_chatid || msg?._chatId || msg?.sender || msg?.sender_pn || ""
+              );
+              if (
+                !rawChatGroupCheck ||
+                rawChatGroupCheck.includes("@g.us") ||
+                rawChatGroupCheck.includes("status@broadcast") ||
+                msg?.isGroup === true
+              ) {
+                continue;
+              }
+
+              const cleanPhone = extractCleanPhoneFromCandidates([
+                msg?.sender_pn,
+                msg?.key?.senderPn,
+                msg?._chatPhone,
+                msg?.wa_chatid,
+                msg?._chatWaChatId,
+                msg?._chatId,
+                msg?.key?.remoteJid,
+                msg?.chatid,
+                msg?.sender,
+                msg?.phone,
+              ]);
+              if (!cleanPhone || isTenantAttendantPhone(tenant, cleanPhone)) continue;
+              const key = normalizeKey(cleanPhone);
+              if (key.length < 8) continue;
+
+              const tsMs = parseUazapiTimestampMs(msg);
+              const msgIso = tsMs > 0 ? new Date(tsMs).toISOString() : new Date().toISOString();
+              const pushName = String(
+                msg?._chatName || msg?.pushName || msg?.senderName || "Cliente WhatsApp"
+              ).trim();
+              const fromMe = Boolean(msg?.fromMe ?? msg?.key?.fromMe ?? false);
+              const text = extractWhatsAppMessageText(msg);
+
+              let detectedStage: "conversa_iniciada" | "orcamento_enviado" | "compra_realizada" =
+                "conversa_iniciada";
+              let detectedVal: number | null = null;
+
+              if (fromMe && text) {
+                const matchedBuy = matchDynamicPhrase(text, rules.purchase.phrases);
+                const matchedQuote = matchDynamicPhrase(text, rules.quote.phrases);
+                if (matchedBuy) {
+                  detectedStage = "compra_realizada";
+                  detectedVal = extractMonetaryValue(text);
+                } else if (matchedQuote) {
+                  detectedStage = "orcamento_enviado";
+                }
+              }
+
+              const prev = byPhone.get(key);
+              if (!prev) {
+                byPhone.set(key, {
+                  id: `pool_${key}`,
+                  leadName: !fromMe && pushName ? pushName : "Cliente WhatsApp",
+                  leadPhone: cleanPhone,
+                  attendantName: inst.name,
+                  keyword: "Histórico WhatsApp (Meta / Google)",
+                  campaign: "Histórico WhatsApp",
+                  adGroup: inst.name || "Geral",
+                  gclid: "sem_gclid",
+                  conversionType: detectedStage,
+                  stage: detectedStage,
+                  status: "sent",
+                  occurredAt: msgIso,
+                  firstMessageAt: msgIso,
+                  quotedAt: detectedStage === "orcamento_enviado" ? msgIso : undefined,
+                  purchasedAt: detectedStage === "compra_realizada" ? msgIso : undefined,
+                  value: detectedVal && detectedVal > 0 ? detectedVal : undefined,
+                });
+              } else {
+                if (!fromMe && pushName && pushName !== "Cliente WhatsApp") {
+                  prev.leadName = pushName;
+                }
+                if (
+                  prev.occurredAt &&
+                  tsMs > 0 &&
+                  tsMs < new Date(prev.occurredAt).getTime()
+                ) {
+                  prev.occurredAt = msgIso;
+                  prev.firstMessageAt = msgIso;
+                }
+                if ((rank[detectedStage] || 1) >= (rank[prev.stage] || 1)) {
+                  prev.stage = detectedStage;
+                  prev.conversionType = detectedStage;
+                  if (detectedStage === "orcamento_enviado" && !prev.quotedAt) {
+                    prev.quotedAt = msgIso;
+                  }
+                  if (detectedStage === "compra_realizada") {
+                    prev.purchasedAt = msgIso;
+                    if (detectedVal && detectedVal > 0) {
+                      prev.value = Math.max(Number(prev.value || 0), detectedVal);
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          poolLeads = Array.from(byPhone.values());
+          writeJsonAtomic(poolFile, {
+            lastSyncAt: new Date().toISOString(),
+            leads: poolLeads,
+          });
+        }
+      } catch {}
+    }
+
+    return NextResponse.json(
+      {
+        leads: [...googleLeads, ...poolLeads],
+        googleCount: googleLeads.length,
+        poolCount: poolLeads.length,
+      },
+      { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+    );
+  }
+
   try {
     await autoReconcileUazapiIfConfigured(tenant, false);
   } catch {}
