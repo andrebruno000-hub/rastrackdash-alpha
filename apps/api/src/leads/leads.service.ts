@@ -23,10 +23,11 @@ import {
   type LeadListQueryDto,
   type LeadStatusDto,
 } from "@wpptrack/shared";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { PrismaService } from "../common/prisma/prisma.service";
 import {
   hashPhoneIdentity,
+  hashPhoneIdentityVariants,
   normalizePhoneIdentity,
 } from "../common/phone/phone-identity";
 import { dateRangeInTimezone } from "../external-data/external-event-policy";
@@ -378,7 +379,11 @@ export class LeadsService {
     const eventLeadIds = query.eventName
       ? await this.leadIdsForEvent(workspaceId, query.eventName)
       : null;
-    const searchPhoneHash = this.phoneHashForSearch(query.search);
+    const searchTerm = query.search?.trim() || undefined;
+    const searchPhoneHashes = this.phoneHashesForSearch(searchTerm);
+    const searchPhoneLeadIds = searchTerm
+      ? await this.leadIdsMatchingPhoneDigits(workspaceId, searchTerm)
+      : [];
     const attributionWhere = (attribution: LeadListQueryDto["attribution"]) =>
       attribution === "paid"
         ? {
@@ -397,22 +402,25 @@ export class LeadsService {
               ctwaClid: null,
             }
           : null;
-    const searchFilter = query.search
+    const searchFilter = searchTerm
       ? {
           OR: [
             {
               name: {
-                contains: query.search,
+                contains: searchTerm,
                 mode: "insensitive" as const,
               },
             },
             {
               phoneDisplay: {
-                contains: query.search,
+                contains: searchTerm,
                 mode: "insensitive" as const,
               },
             },
-            ...(searchPhoneHash ? [{ phoneHash: searchPhoneHash }] : []),
+            ...searchPhoneHashes.map((phoneHash) => ({ phoneHash })),
+            ...(searchPhoneLeadIds.length
+              ? [{ id: { in: searchPhoneLeadIds } }]
+              : []),
           ],
         }
       : null;
@@ -1570,10 +1578,121 @@ export class LeadsService {
     return eventNames?.values().next().value ?? null;
   }
 
-  private phoneHashForSearch(search?: string): string | undefined {
-    const normalized = normalizePhoneIdentity(search);
+  private phoneHashesForSearch(search?: string): string[] {
+    const raw = search?.trim();
+    if (!raw) {
+      return [];
+    }
 
-    return normalized ? hashPhoneIdentity(normalized) : undefined;
+    const digits = raw.replace(/\D/g, "");
+    if (!digits) {
+      return [];
+    }
+
+    const candidates = new Set<string>([raw, digits]);
+    const stripped = digits.replace(/^0+/, "");
+    if (stripped) {
+      candidates.add(stripped);
+    }
+
+    return hashPhoneIdentityVariants(candidates);
+  }
+
+  private phoneDigitNeedlesForSearch(search?: string): string[] {
+    const raw = search?.trim();
+    if (!raw) {
+      return [];
+    }
+
+    const digits = raw.replace(/\D/g, "");
+    if (digits.length < 3) {
+      return [];
+    }
+
+    const needles = new Set<string>([digits]);
+    const stripped = digits.replace(/^0+/, "");
+    if (stripped.length >= 3) {
+      needles.add(stripped);
+    }
+
+    // Se digitou com DDI 55 (ex.: +55 21 97922-0021 ou 5521979220021), aceita também sem o 55
+    if (stripped.startsWith("55") && stripped.length >= 10) {
+      needles.add(stripped.slice(2));
+    }
+
+    // Variações brasileiras de 9º dígito (com ou sem DDI 55 e com ou sem DDD)
+    for (const candidate of [...needles]) {
+      if (
+        candidate.length === 13 &&
+        candidate.startsWith("55") &&
+        candidate[4] === "9" &&
+        /^[6-9]/u.test(candidate[5] ?? "")
+      ) {
+        needles.add(`55${candidate.slice(2, 4)}${candidate.slice(5)}`);
+        needles.add(`${candidate.slice(2, 4)}${candidate.slice(5)}`);
+      }
+      if (
+        candidate.length === 12 &&
+        candidate.startsWith("55") &&
+        /^[6-9]/u.test(candidate[4] ?? "")
+      ) {
+        needles.add(`55${candidate.slice(2, 4)}9${candidate.slice(4)}`);
+        needles.add(`${candidate.slice(2, 4)}9${candidate.slice(4)}`);
+      }
+      if (
+        candidate.length === 11 &&
+        candidate[2] === "9" &&
+        /^[6-9]/u.test(candidate[3] ?? "")
+      ) {
+        needles.add(`${candidate.slice(0, 2)}${candidate.slice(3)}`);
+      }
+      if (candidate.length === 10 && /^[6-9]/u.test(candidate[2] ?? "")) {
+        needles.add(`${candidate.slice(0, 2)}9${candidate.slice(2)}`);
+      }
+      if (
+        candidate.length === 9 &&
+        candidate[0] === "9" &&
+        /^[6-9]/u.test(candidate[1] ?? "")
+      ) {
+        needles.add(candidate.slice(1));
+      }
+      if (candidate.length === 8 && /^[6-9]/u.test(candidate[0] ?? "")) {
+        needles.add(`9${candidate}`);
+      }
+    }
+
+    return [...needles];
+  }
+
+  private async leadIdsMatchingPhoneDigits(
+    workspaceId: string,
+    search?: string,
+  ): Promise<string[]> {
+    const needles = this.phoneDigitNeedlesForSearch(search);
+    if (
+      needles.length === 0 ||
+      typeof (this.prisma as { $queryRaw?: unknown }).$queryRaw !== "function"
+    ) {
+      return [];
+    }
+
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT "id"
+        FROM "Lead"
+        WHERE "workspaceId" = ${workspaceId}
+          AND "phoneDisplay" IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM unnest(${needles}::text[]) AS needle
+            WHERE regexp_replace("phoneDisplay", '[^0-9]', '', 'g') LIKE '%' || needle || '%'
+          )
+      `);
+
+      return rows.map((row: { id: string }) => row.id);
+    } catch {
+      return [];
+    }
   }
 
   private formatPhone(phone?: string): string | undefined {
