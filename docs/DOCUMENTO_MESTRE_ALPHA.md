@@ -23,7 +23,7 @@ O RastrackDash Alpha roda em **2 serviços separados no Dokploy**:
 
 ### A. Zona 100% Protegida (Risco ZERO em atualizações do upstream)
 Arquivos exclusivos da **Anúncios Alpha** que **não existem** no repositório `samoskito/nod-rastrackdash-wpp`:
-- **Módulo Google Ads completo:** `apps/web/src/app/(app)/google-ads/**`, `apps/web/src/app/r/**`, `apps/web/src/app/api/google-ads/**`, `apps/web/src/app/api/webhooks/google-whatsapp/**`, `apps/web/public/alpha-track.js`, utilitários multi-tenant (`google-tenants.ts`).
+- **Módulo Google Ads & Central de Públicos IA (`/publicos-ia`):** `apps/web/src/app/(app)/google-ads/**`, `apps/web/src/app/(app)/publicos-ia/**`, `apps/web/src/app/r/**`, `apps/web/src/app/api/google-ads/**`, `apps/web/src/app/api/webhooks/google-whatsapp/**`, `apps/web/public/alpha-track.js`, utilitários multi-tenant (`google-tenants.ts`).
 - **Documentação permanente da agência:**
   - `docs/DOCUMENTO_MESTRE_ALPHA.md` (este documento)
   - `docs/HISTORICO_ALPHA.md` (histórico cronológico de entregas e incidentes)
@@ -38,8 +38,8 @@ Apenas estes **5 arquivos** do upstream possuem customizações nossas e **DEVEM
 | 1 | `apps/api/src/inbound-webhook-production/provider-conversion-production.service.ts` | **Recuperação automática de conversões bloqueadas por Rota Meta + Fallback fail-closed UAZAPI/WAHA** | `recoverRouteBlockedExecutions()`, `resolveUniqueWorkspaceMetaRoute()`, `authorizedInboundMetaDestinationIds`, `routeRecoveryBootTimer` | **API** |
 | 2 | `apps/api/src/webhooks/uazapi-webhook-parser.ts` | **Extração de legendas em PDF/imagem/vídeo + `fromMe` + `ctwaThumbnailUrl` (sem ler `quotedMessage`)** | `extractMediaCaptionOrNestedText`, `contentObj?.caption`, `documentWithCaptionMessage`, `ctwaThumbnailUrl` | **API** |
 | 3 | `apps/api/src/webhooks/webhooks.controller.ts` | **Suporte a `body.data.message`, `parsed.fromMe` e repasse de `ctwaThumbnailUrl` no `recordUazapiWebhook`** | `this.recordValue(data?.message)`, `parsed.fromMe === false`, `parsed.fromMe === true` | **API** |
-| 4 | `apps/api/src/leads/leads.service.ts` *(se aplicado)* | **Fallback de miniatura de criativo via `MetaAd.thumbnailUrl` / `previewUrl`** | `thumbnailUrl: true`, `previewUrl: true` na query de `metaAd` em `findOne` | **API** |
-| 5 | `apps/web/src/components/app-shell.tsx` | **Item de navegação do módulo Google Ads no menu lateral** | Link para `/google-ads` | **Web** |
+| 4 | `apps/api/src/leads/leads.service.ts` | **Busca flexível de telefone em qualquer formato (sem hífen, sem `+55`, parênteses, zero inicial, 9º dígito, busca parcial)** | `phoneHashesForSearch()`, `phoneDigitNeedlesForSearch()`, `leadIdsMatchingPhoneDigits()`, `hashPhoneIdentityVariants` | **API** |
+| 5 | `apps/web/src/components/app-shell.tsx` | **Itens de navegação `Google Ads` e `Públicos IA` no menu lateral esquerdo** | Links para `/google-ads` e `/publicos-ia` | **Web** |
 
 > **Regras intocáveis do upstream (`docs/CUSTOMIZATION.md` — PALMUP-CORE):**
 > Nunca alterar cliente de licença, guards de soft-lock, núcleo de auth multi-tenant, migrations core do upstream nem o rodapé obrigatório `RastrackDash · powered by PalmUP`.
@@ -76,6 +76,16 @@ Apenas estes **5 arquivos** do upstream possuem customizações nossas e **DEVEM
   1. Todas as propriedades usadas no estado ou em `PATCH`/`POST` (como `sentStages` e `manualAttendantOverride`) devem estar declaradas na interface `GoogleLeadEvent` do próprio arquivo `page.tsx`.
   2. Todos os callbacks de `.map()`, `.filter()`, `.find()` e `.some()` em rotas Next.js (`route.ts`) devem ter tipagem explícita nos parâmetros (ex.: `(att: any, idx: number) => ...`, `(a: TenantAttendant) => ...`, `(p: string) => ...`).
   3. Sempre atualizar em conjunto os arquivos acoplados antes de dar Deploy no serviço **Web**.
+
+### 3.5. Padrão do Módulo Exclusivo `/publicos-ia` — Públicos Meta Ads & Google Ads (Menu Lateral Esquerdo)
+- **Endereço Dedicado no Menu Lateral Esquerdo:** Fica em `apps/web/src/app/(app)/publicos-ia/page.tsx` com link **`Públicos IA`** logo abaixo de **`Google Ads`** no menu lateral esquerdo (`apps/web/src/components/app-shell.tsx`), sem criar abas extras dentro de `/google-ads`.
+- **Isolamento de Acesso & Multi-Cliente:** Visível **exclusivamente** no painel do gestor (jamais exposto no Portal do Cliente `/google-ads/acesso`), com seletor de cliente no topo (CNAC e futuros clientes) sincronizado via `localStorage` (`alpha_google_active_tenant`).
+- **UX Limpa com Tooltip Sob Demanda (`hover`) e Sem Negativação Automática de Palavras:**
+  - Não sugere negativar palavras-chave por "cliques fantasmas" (pois palavras altamente comerciais também recebem cliques sem mensagem).
+  - Exibe os **6 cards de públicos de contatos reais** com contador compacto e botão `Como usar & Prazo ?` que revela ao passar o mouse onde subir na Meta/Google, quantos contatos faltam para 100 e a previsão automática em dias.
+- **Formatos Oficiais de Exportação CSV (2026):**
+  - **Meta Ads (`phone,phone,fn,ln,country,value`):** números com DDI `55` sem `+`, variação automática com e sem 9º dígito para maximizar Match Rate no Brasil, `country = br` (minúsculo), `value` numérico com ponto decimal (ex.: `3065.00`).
+  - **Google Ads Customer Match (`Phone,First Name,Last Name,Country,Zip`):** telefone em padrão **E.164 com `+`** (ex.: `+5521988945988`) e `Country = BR` (maiúsculo).
 
 ---
 
