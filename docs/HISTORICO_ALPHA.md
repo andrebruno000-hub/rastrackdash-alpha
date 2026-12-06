@@ -5,6 +5,25 @@
 
 ---
 
+## [2026-12-03] — Módulo Dedicado `/publicos-ia` no Menu Lateral Esquerdo: Central de Extração de Públicos IA (Meta Ads & Google Ads)
+
+### Objetivo Estratégico
+- Transformar os dados reais do funil de WhatsApp de cada cliente (Compradores com valor R$, Orçamentos em aberto e Conversas curiosas sem evolução) em listas prontas de **Públicos Positivos (Lookalike de Valor / Customer Match)** e **Públicos Negativos (Exclusão)** nos padrões oficiais 2026 da Meta Ads e do Google Ads, em uma página separada no menu lateral esquerdo (`Públicos IA`, abaixo de `Google Ads`), sem poluir as abas do painel `/google-ads`.
+
+### Entrega consolidada (`apps/web/src/components/app-shell.tsx` + `apps/web/src/app/(app)/publicos-ia/page.tsx`)
+- **Menu Lateral Esquerdo & 100% Exclusivo do Gestor:** Novo item **`Públicos IA`** logo abaixo de **`Google Ads`** na barra lateral esquerda, abrindo na mesma guia em `/publicos-ia` (totalmente oculto no Portal do Cliente `/google-ads/acesso`), com seletor de cliente ativo no topo.
+- **Tooltip Inteligente ao Passar o Mouse (`?` / `Como usar & Prazo`):** Sem poluir a interface, exibe sob demanda onde subir cada lista na Meta/Google, quantos contatos faltam para atingir o mínimo de **100 contatos** e a **previsão automática em dias** baseada no ritmo diário real do cliente.
+- **Turbinador de Match Rate Brasil (Com/Sem 9º Dígito):** Exporta automaticamente as duas variações de celular brasileiro (`phone,phone` na Meta e linhas E.164 `+55...` no Google) para elevar a taxa de correspondência para ~80%.
+- **6 Listas CSV (Sem bloco de palavras negativas por clique fantasma):**
+  1. Compradores Reais + LTV (`value` em R$).
+  2. Semente Ponderada por Funil (une Compradores com peso real/VIP 1.5x + Orçamentos + Conversas para bater 100+ contatos rapidamente em clientes novos).
+  3. Orçamentos em Aberto (Não Compraram — Remarketing de fechamento).
+  4. Todos os Qualificados (Orçamentos + Compras — Polinização Cruzada Google ↔ Meta).
+  5. Público Ruim / Curiosos Estagnados (Pararam na 1ª mensagem — Lista de Exclusão).
+  6. Exclusão de Clientes Já Convertidos.
+
+---
+
 ## [2026-12-02] — Atribuição Real de Atendente, Venda Manual na Fila OCI, Busca Flexível de Telefone & Blindagem TypeScript Strict (Google Ads)
 
 ### Incidentes e necessidades observadas
