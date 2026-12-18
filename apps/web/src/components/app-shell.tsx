@@ -20,7 +20,6 @@ import {
   Settings2,
   ShieldCheck,
   SquareKanban,
-  Target,
   UsersRound,
   X,
   Zap,
@@ -34,6 +33,7 @@ import { BrandMark, BrandName } from "./brand";
 import { LogoutButton } from "./logout-button";
 import { BrandFooter } from "./brand-footer";
 import { DataAutoRefresh } from "./data-auto-refresh";
+import { AlphaSidebarNav, isAlphaManagedRoute } from "./alpha-nav-items";
 import { PresentationMask } from "./presentation-mask";
 import {
   PresentationModeToggle,
@@ -462,49 +462,7 @@ export function AppShell({
               })}
             </nav>
           ))}
-          <nav className="sidebar-nav" aria-label="Google Ads">
-            <p className="nav-label">Google Ads</p>
-            <Link
-              className={
-                pathname === "/google-ads" || pathname.startsWith("/google-ads/")
-                  ? "active"
-                  : undefined
-              }
-              href="/google-ads"
-              aria-current={
-                pathname === "/google-ads" || pathname.startsWith("/google-ads/")
-                  ? "page"
-                  : undefined
-              }
-              title="Painel Google Ads"
-              onClick={closeMobileMenu}
-            >
-              <span className="nav-icon" aria-hidden="true">
-                <Target size={17} strokeWidth={2.1} />
-              </span>
-              <span className="nav-text">Google Ads</span>
-            </Link>
-            <Link
-              className={
-                pathname === "/publicos-ia" || pathname.startsWith("/publicos-ia/")
-                  ? "active"
-                  : undefined
-              }
-              href="/publicos-ia"
-              aria-current={
-                pathname === "/publicos-ia" || pathname.startsWith("/publicos-ia/")
-                  ? "page"
-                  : undefined
-              }
-              title="Central de Públicos IA (Meta Ads & Google Ads)"
-              onClick={closeMobileMenu}
-            >
-              <span className="nav-icon" aria-hidden="true">
-                <UsersRound size={17} strokeWidth={2.1} />
-              </span>
-              <span className="nav-text">Públicos IA</span>
-            </Link>
-          </nav>
+          <AlphaSidebarNav pathname={pathname} onNavigate={closeMobileMenu} />
         </div>
 
         {workspace?.platformRole ? (
@@ -573,11 +531,10 @@ export function AppShell({
             </form>
           </div>
         ) : null}
-        {/* The CRM board, Google Ads and Audience IA modules refresh themselves independently. */}
+        {/* The CRM board and Alpha modules refresh themselves independently. */}
         {workspace &&
         !pathname.startsWith("/crm") &&
-        !pathname.startsWith("/google-ads") &&
-        !pathname.startsWith("/publicos-ia") ? (
+        !isAlphaManagedRoute(pathname) ? (
           <DataAutoRefresh source={dataSource ?? null} />
         ) : null}
         {children}

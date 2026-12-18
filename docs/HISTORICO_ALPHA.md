@@ -5,6 +5,18 @@
 
 ---
 
+## [2026-12-18] — Upgrade Limpo para v1.9.0 (Kinbox + Links Públicos) & Arquitetura Plugin Alpha Isolada
+
+### O que foi entregue
+1. **Base upstream atualizada para `v1.9.0`** (incluindo `v1.8.5` Kinbox + `v1.9.0` Links Públicos de Relatório `/r/[token]` + restauração integral do suporte GoHighLevel/XMAX/Kinbox em `provider-conversion-production.service.ts`).
+2. **Isolamento Anti-Conflito (Plugins Alpha):** Extração de ~815 linhas customizadas dos arquivos do autor para 4 módulos exclusivos (`apps/api/src/alpha/*.helper.ts` e `apps/web/src/components/alpha-nav-items.tsx`), deixando apenas hooks mínimos nos 5 arquivos do upstream para que próximas versões do autor mesclem com risco mínimo de conflito.
+3. **Resolução definitiva da colisão `/r/` no Next.js App Router:**
+   - Redirecionador dinâmico movido para **`/go/[slug]`** (`apps/web/src/app/go/[slug]/route.ts`).
+   - Alias estático **`/r/cnac`** (`apps/web/src/app/r/cnac/route.ts`) mantendo anúncios ativos da CNAC 100% intactos ao lado de `(public)/r/[token]`.
+   - `alpha-track.js` compatível com ambos `/go/` e `/r/`.
+
+---
+
 ## [2026-12-03] — Módulo Dedicado `/publicos-ia` no Menu Lateral Esquerdo: Central de Extração de Públicos IA (Meta Ads & Google Ads)
 
 ### Objetivo Estratégico

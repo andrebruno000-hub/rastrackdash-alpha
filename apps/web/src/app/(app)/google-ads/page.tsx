@@ -1560,7 +1560,7 @@ export default function GoogleAdsPage() {
   };
 
   const handleDeleteTenant = async (slug: string, name: string) => {
-    if (!confirm(`Remover o cliente "${name}" (/r/${slug}) do painel?`)) return;
+    if (!confirm(`Remover o cliente "${name}" (/go/${slug}) do painel?`)) return;
     try {
       const res = await fetch(`/api/google-ads/tenants?slug=${encodeURIComponent(slug)}`, {
         method: "DELETE",
@@ -4781,8 +4781,8 @@ export default function GoogleAdsPage() {
               <strong style={{ color: "#fff" }}>Link oficial deste cliente:</strong>{" "}
               <code style={{ color: "#38bdf8" }}>
                 {typeof window !== "undefined"
-                  ? `${window.location.origin}/r/${activeTenantSlug}`
-                  : `https://painel.anunciosalpha.com.br/r/${activeTenantSlug}`}
+                  ? `${window.location.origin}/go/${activeTenantSlug}`
+                  : `https://painel.anunciosalpha.com.br/go/${activeTenantSlug}`}
               </code>
             </div>
             <button
@@ -4790,10 +4790,10 @@ export default function GoogleAdsPage() {
               onClick={() => {
                 const url =
                   typeof window !== "undefined"
-                    ? `${window.location.origin}/r/${activeTenantSlug}`
-                    : `https://painel.anunciosalpha.com.br/r/${activeTenantSlug}`;
+                    ? `${window.location.origin}/go/${activeTenantSlug}`
+                    : `https://painel.anunciosalpha.com.br/go/${activeTenantSlug}`;
                 navigator.clipboard?.writeText(url).catch(() => {});
-                setCopiedHelperMsg(`Link /r/${activeTenantSlug} copiado!`);
+                setCopiedHelperMsg(`Link /go/${activeTenantSlug} copiado!`);
                 setTimeout(() => setCopiedHelperMsg(null), 2500);
               }}
               style={{
@@ -6693,7 +6693,7 @@ export default function GoogleAdsPage() {
                 const isSelected = t.slug === activeTenantSlug;
                 const originUrl =
                   typeof window !== "undefined" ? window.location.origin : "https://painel.anunciosalpha.com.br";
-                const trackLink = `${originUrl}/r/${t.slug}`;
+                const trackLink = `${originUrl}/go/${t.slug}`;
                 const webhookUrl = `${originUrl}/api/webhooks/google-whatsapp?client=${t.slug}`;
                 const lpSnippet = `<script src="${originUrl}/alpha-track.js"></script>\n<!-- Link do botão WhatsApp na LP: ${trackLink} -->`;
 
@@ -6714,7 +6714,7 @@ export default function GoogleAdsPage() {
                       <div>
                         <div style={{ fontSize: "15px", fontWeight: 700, color: "#fff" }}>{t.name}</div>
                         <div style={{ fontSize: "12px", color: "#94a3b8" }}>
-                          /r/<strong>{t.slug}</strong> · Conta Ads:{" "}
+                          /go/<strong>{t.slug}</strong> · Conta Ads:{" "}
                           <strong style={{ color: "#cbd5e1", fontVariantNumeric: "tabular-nums" }}>
                             {t.googleCustomerId || "Sem ID"}
                           </strong>
@@ -6805,7 +6805,7 @@ export default function GoogleAdsPage() {
                           cursor: "pointer",
                         }}
                       >
-                        Copiar /r/{t.slug}
+                        Copiar /go/{t.slug}
                       </button>
 
                       <button
@@ -6933,7 +6933,7 @@ export default function GoogleAdsPage() {
 
                 <div>
                   <label style={{ display: "block", fontSize: "11px", fontWeight: 700, color: "#94a3b8", marginBottom: "4px" }}>
-                    Apelido do Link WhatsApp (/r/apelido) *
+                    Apelido do Link WhatsApp (/go/apelido) *
                   </label>
                   <input
                     type="text"
@@ -7260,7 +7260,7 @@ export default function GoogleAdsPage() {
                   ? "Salvando..."
                   : editingTenantSlug
                     ? "Salvar Alterações do Cliente"
-                    : "Criar Cliente & Gerar Link /r/<slug>"}
+                    : "Criar Cliente & Gerar Link /go/<slug>"}
               </button>
             </form>
 
@@ -7269,7 +7269,7 @@ export default function GoogleAdsPage() {
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "8px" }}>
                 <div>
                   <h3 style={{ fontSize: "16px", fontWeight: 700, color: "#fff", margin: 0 }}>
-                    Acessos do Portal do Cliente (/google-ads/acesso)
+                    Acessos do Portal do Cliente (/acesso)
                   </h3>
                   <p style={{ color: "#94a3b8", fontSize: "12px", margin: "4px 0 0" }}>
                     Crie o login do seu cliente para acompanhar apenas{" "}
@@ -7282,8 +7282,8 @@ export default function GoogleAdsPage() {
                   onClick={() => {
                     const portalUrl =
                       typeof window !== "undefined"
-                        ? `${window.location.origin}/google-ads/acesso`
-                        : "https://painel.anunciosalpha.com.br/google-ads/acesso";
+                        ? `${window.location.origin}/acesso`
+                        : "https://painel.anunciosalpha.com.br/acesso";
                     navigator.clipboard?.writeText(portalUrl).catch(() => {});
                     setCopiedHelperMsg(`Link do Portal copiado: ${portalUrl}`);
                     setTimeout(() => setCopiedHelperMsg(null), 3000);
@@ -7320,7 +7320,7 @@ export default function GoogleAdsPage() {
                   >
                     {tenantsList.map((t) => (
                       <option key={`acc_${t.slug}`} value={t.slug}>
-                        {t.name} (/r/{t.slug})
+                        {t.name} (/go/{t.slug})
                       </option>
                     ))}
                   </select>
@@ -7563,7 +7563,7 @@ export default function GoogleAdsPage() {
                   <option value="">Automático (1ª instância online)</option>
                   {tenantsList.map((t) => (
                     <option key={t.slug} value={t.slug}>
-                      {t.name} (/r/{t.slug})
+                      {t.name} (/go/{t.slug})
                     </option>
                   ))}
                 </select>
@@ -7767,10 +7767,10 @@ export default function GoogleAdsPage() {
         const originUrl =
           typeof window !== "undefined" ? window.location.origin : "https://painel.anunciosalpha.com.br";
         const scriptTag = `<script src="${originUrl}/alpha-track.js"></script>`;
-        const redirectLink = `${originUrl}/r/${setupGuideTenant.slug}`;
+        const redirectLink = `${originUrl}/go/${setupGuideTenant.slug}`;
         const adsTrackingTemplate = "{lpurl}?utm_campaign={campaignid}&utm_content={adgroupid}&utm_term={keyword}";
         const webhookUrl = `${originUrl}/api/webhooks/google-whatsapp?client=${setupGuideTenant.slug}`;
-        const portalUrl = `${originUrl}/google-ads/acesso`;
+        const portalUrl = `${originUrl}/acesso`;
 
         const copySnippet = (value: string, label: string) => {
           navigator.clipboard?.writeText(value).catch(() => {});
@@ -7816,7 +7816,7 @@ export default function GoogleAdsPage() {
                     Checklist Rápido de Implantação (100% Personalizado)
                   </div>
                   <h3 style={{ fontSize: "18px", fontWeight: 800, color: "#fff", margin: "2px 0 0" }}>
-                    Guia Setup: {setupGuideTenant.name} (/r/{setupGuideTenant.slug})
+                    Guia Setup: {setupGuideTenant.name} (/go/{setupGuideTenant.slug})
                   </h3>
                 </div>
                 <button
@@ -7875,7 +7875,7 @@ export default function GoogleAdsPage() {
                   <div style={{ display: "flex", gap: "6px" }}>
                     <button
                       type="button"
-                      onClick={() => copySnippet(redirectLink, "Link /r/ do WhatsApp")}
+                      onClick={() => copySnippet(redirectLink, "Link /go/ do WhatsApp")}
                       style={{ background: "#0284c7", border: "none", color: "#fff", borderRadius: "6px", padding: "5px 10px", fontSize: "11px", fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "5px" }}
                     >
                       <Copy size={12} /> Copiar Link
@@ -7968,7 +7968,7 @@ export default function GoogleAdsPage() {
                     5. Finalizar Regras de Etiquetas/Frases & Enviar Portal
                   </div>
                   <div style={{ fontSize: "12px", color: "#94a3b8" }}>
-                    Configure frases/etiquetas na Aba 5 para este cliente e envie o link de login <code>/google-ads/acesso</code>.
+                    Configure frases/etiquetas na Aba 5 para este cliente e envie o link de login <code>/acesso</code>.
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -7986,7 +7986,7 @@ export default function GoogleAdsPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => copySnippet(portalUrl, "Link do Portal (/google-ads/acesso)")}
+                    onClick={() => copySnippet(portalUrl, "Link do Portal (/acesso)")}
                     style={{ background: "#7c3aed", border: "none", color: "#fff", borderRadius: "7px", padding: "7px 12px", fontSize: "11px", fontWeight: 700, cursor: "pointer" }}
                   >
                     Copiar Link Portal

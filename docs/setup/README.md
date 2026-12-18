@@ -19,6 +19,7 @@ pnpm setup -- --dry-run
 |---|---|---|
 | **Local (Docker Compose)** | Desenvolver, homologar, conhecer o produto antes de decidir a VPS | [`local.md`](local.md) |
 | **VPS com Dokploy** | Deploy real da API/banco/Redis para uso com clientes | [`dokploy.md`](dokploy.md) (dimensionamento em [`vps.md`](vps.md)) |
+| **Compartilhar resultados com o cliente** | Link público, só de leitura, para acompanhar Visão geral, Relatórios e Leads (também em iframe no GoHighLevel) | [`links-de-relatorio.md`](links-de-relatorio.md) |
 | **Atualizar instância já no ar** | Já instalou e quer as novidades da `main` (ex.: Data Crazy) **sem reinstalar** | [`update.md`](update.md) |
 
 Os dois caminhos de instalação convergem nos mesmos passos de produto: licença, admin, workspace, Meta, WhatsApp, marca.
@@ -74,6 +75,7 @@ Cole o [prompt oficial de onboarding](../AI_ONBOARDING_PROMPT.pt-BR.md) em Claud
 - [ROI Chat: entrada do anúncio e compra como conversões (uma URL por número)](roichat.md)
 - [GoHighLevel: entrada do lead e conversões das etapas do Workflow](gohighlevel.md)
 - [XMAX CRM: conversão pela etapa da oportunidade (em observação)](xmax.md)
+- [Kinbox: automação do Kinbox vira conversão (script pronto)](kinbox.md)
 - [Guia de cobrança (BYO)](billing/README.md)
 
 ## Release

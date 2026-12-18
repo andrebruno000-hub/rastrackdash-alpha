@@ -281,7 +281,7 @@ export async function POST(request: NextRequest) {
         phoneWarnings,
         message:
           action === "create_tenant"
-            ? `Cliente "${savedTenant.name}" criado com sucesso! Link: /r/${savedTenant.slug}`
+            ? `Cliente "${savedTenant.name}" criado com sucesso! Link: /go/${savedTenant.slug}`
             : `Configurações de "${savedTenant.name}" atualizadas!`,
       });
     }

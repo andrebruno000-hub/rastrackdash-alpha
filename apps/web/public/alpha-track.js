@@ -33,7 +33,7 @@
   }
 
   function patchLinks() {
-    var selectors = 'a[href*="/r/"], a[href*="wa.me"], a[href*="whatsapp.com"], a[href*="api.whatsapp.com"]';
+    var selectors = 'a[href*="/go/"], a[href*="/r/"], a[href*="wa.me"], a[href*="whatsapp.com"], a[href*="api.whatsapp.com"]';
     var links = document.querySelectorAll(selectors);
     links.forEach(function(el) {
       var currentHref = el.getAttribute("href");

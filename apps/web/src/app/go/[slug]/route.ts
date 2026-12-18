@@ -15,10 +15,10 @@ import {
 export const dynamic = "force-dynamic";
 
 /**
- * PASSO M2: ROTA DINÂMICA LIMPA DE REDIRECIONAMENTO & RASTREAMENTO (/r/[slug])
- * Caminho no GitHub: apps/web/src/app/r/[slug]/route.ts
+ * PASSO M2: ROTA DINÂMICA LIMPA DE REDIRECIONAMENTO & RASTREAMENTO (/go/[slug])
+ * Caminho no GitHub: apps/web/src/app/go/[slug]/route.ts
  *
- * - Substitui a pasta fixa "cnac" mantendo /r/cnac 100% compatível via slug = "cnac"
+ * - Substitui a pasta fixa "cnac" mantendo /go/cnac e alias legado /r/cnac 100% compatíveis via slug = "cnac"
  * - Suporta modo padrão 1 WhatsApp ("single") e Roleta opcional ("roulette") persistente em disco
  * - Grava leads isolados em /data/tenants/<slug>/leads.json
  * - Injeta tag invisível Zero-Width Unicode (GCLID + keyword + campaign + adGroup) na mensagem inicial do cliente

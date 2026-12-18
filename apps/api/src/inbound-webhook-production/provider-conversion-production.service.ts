@@ -43,6 +43,7 @@ import {
   authorizedCtwaDestinationSchema,
   conversionEventNameSchema,
   conversionEventRequiresValue,
+  isWebhookFamilyProvider,
   normalizeCurrencyCode,
   providerConversionDecisionSchema,
   type ConversionEventCustomDataDto,
@@ -105,7 +106,6 @@ import {
   manualOrderKey,
   PURCHASE_REGISTERED_MANUALLY,
 } from "../leads/manual-conversion-purchase";
-import { authorizedInboundMetaDestinationIds } from "../inbound-webhooks/inbound-webhook-meta-route-eligibility";
 import { InboundWebhookMetaRouteReaderService } from "../inbound-webhooks/inbound-webhook-meta-route-reader.service";
 import { InboundWebhookPayloadEncryptionService } from "../inbound-webhooks/inbound-webhook-payload-encryption.service";
 import {
@@ -119,6 +119,11 @@ import type { ParsedInboundWebhookEvent } from "../inbound-webhooks/providers/in
 import { InboundWebhookParserRegistry } from "../inbound-webhooks/providers/inbound-webhook-parser.registry";
 import { isBridgedWhatsappProvider } from "../inbound-webhooks/bridged-whatsapp-providers";
 import {
+  applyAlphaInWindowPurchaseValueUpdate,
+  recoverAlphaRouteBlockedExecutions,
+  resolveAlphaUniqueWorkspaceMetaRoute,
+} from "../alpha/alpha-meta-recovery.helper";
+import {
   parseUmblerAutomationV1,
   type ParsedUmblerAutomationV1,
   UMBLER_AUTOMATION_V1_PARSER_VERSION,
@@ -128,22 +133,37 @@ import {
   type ParsedUnnichatAutomationV1,
   UNNICHAT_AUTOMATION_V1_PARSER_VERSION,
 } from "../inbound-webhooks/providers/unnichat/unnichat-automation-v1.parser";
-import { ROICHAT_PURCHASE_REPEATED_REASON } from "../inbound-webhooks/providers/roichat/roichat-automation-v1.parser";
 import {
-  WEBHOOK_AUTOMATION_V1_PARSER_VERSION,
-  parseWebhookForRule,
-  type ParsedWebhookRuleAutomation,
-} from "../inbound-webhooks/providers/webhook/webhook-automation-v1.parser";
+  GOHIGHLEVEL_AUTOMATION_V1_PARSER_VERSION,
+  parseGoHighLevelAutomationV1,
+  type ParsedGoHighLevelAutomationV1,
+} from "../inbound-webhooks/providers/gohighlevel/gohighlevel-automation-v1.parser";
+import {
+  GOHIGHLEVEL_AUTOMATION_V2_PARSER_VERSION,
+  parseGoHighLevelAutomationV2,
+} from "../inbound-webhooks/providers/gohighlevel/gohighlevel-automation-v2.parser";
+import { isCtwaEntryAutomationProvider } from "../inbound-webhooks/providers/provider-automation-providers";
+import { ROICHAT_PURCHASE_REPEATED_REASON } from "../inbound-webhooks/providers/roichat/roichat-automation-v1.parser";
+import { type ParsedWebhookRuleAutomation } from "../inbound-webhooks/providers/webhook/webhook-automation-v1.parser";
+import {
+  parseWebhookFamilyForRule,
+  webhookFamilyParserVersion,
+} from "../inbound-webhooks/providers/webhook/webhook-family";
 import {
   WEBHOOK_EVENT_REPEATED_REASON,
   webhookAutomationConversionIdentity,
 } from "../conversion-rules/webhook-purchase-dedupe";
 
-/** Automation callbacks re-parsed at production time (Umbler, Unnichat, Webhook / n8n). */
+/** Automation callbacks re-parsed at production time (Umbler, Unnichat, GoHighLevel, Webhook / n8n). */
 type ParsedAutomationForProduction =
   | ParsedUmblerAutomationV1
   | (ParsedUnnichatAutomationV1 & {
       provider: "unnichat";
+      automation: "crm_movement";
+      eventName: ConversionEventNameDto;
+    })
+  | (ParsedGoHighLevelAutomationV1 & {
+      provider: "gohighlevel";
       automation: "crm_movement";
       eventName: ConversionEventNameDto;
     })
@@ -335,6 +355,21 @@ export class ProviderConversionProductionService
     if (this.outboxTimer) clearInterval(this.outboxTimer);
   }
 
+  async recoverRouteBlockedExecutions(): Promise<number> {
+    if (!this.productionEnabled() || this.recoveringRouteBlocked) return 0;
+    this.recoveringRouteBlocked = true;
+    try {
+      return await recoverAlphaRouteBlockedExecutions({
+        prisma: this.prisma,
+        logger: this.logger,
+        processExecution: (job) => this.processExecution(job),
+        withTechnicalDelivery: (val, del) => this.withTechnicalDelivery(val, del),
+      });
+    } finally {
+      this.recoveringRouteBlocked = false;
+    }
+  }
+
   /**
    * A sale claim commits its conversion with outboxPending when the send must
    * be queued; a crash between commit and enqueue is recovered here. Rows
@@ -411,347 +446,6 @@ export class ProviderConversionProductionService
     } finally {
       this.recoveringOutbox = false;
     }
-  }
-
-  /**
-   * Reprocessa automaticamente execuções bloqueadas por "Rota Meta indisponível"
-   * (`provider_conversion_route_*`) dentro da janela de 7 dias da Meta CAPI
-   * (com margem de segurança de 1h), respeitando cooldown de 5 minutos por
-   * registro para nunca entrar em loop. Preserva todos os locks e travas de
-   * deduplicação do `processExecution()`.
-   */
-  async recoverRouteBlockedExecutions(): Promise<number> {
-    if (!this.productionEnabled() || this.recoveringRouteBlocked) return 0;
-    this.recoveringRouteBlocked = true;
-    let recovered = 0;
-    try {
-      const metaWindowCutoff = new Date(
-        Date.now() - 7 * 24 * 60 * 60 * 1_000 + 60 * 60 * 1_000,
-      );
-      const retryCooldown = new Date(Date.now() - 5 * 60 * 1_000);
-      const blocked =
-        await this.prisma.providerConversionRuleExecution.findMany({
-          where: {
-            status: "blocked",
-            conversionEventLogId: null,
-            reasonCode: { startsWith: "provider_conversion_route_" },
-            occurredAt: { gte: metaWindowCutoff },
-            OR: [
-              { lastAttemptedAt: null },
-              { lastAttemptedAt: { lte: retryCooldown } },
-            ],
-          },
-          select: {
-            id: true,
-            workspaceId: true,
-          },
-          orderBy: [{ occurredAt: "asc" }, { id: "asc" }],
-          take: 25,
-        });
-
-      for (const row of blocked) {
-        const unlocked =
-          await this.prisma.providerConversionRuleExecution.updateMany({
-            where: {
-              id: row.id,
-              workspaceId: row.workspaceId,
-              status: "blocked",
-              conversionEventLogId: null,
-              reasonCode: { startsWith: "provider_conversion_route_" },
-            },
-            data: {
-              status: "eligible",
-              reasonCode: null,
-            },
-          });
-        if (unlocked.count !== 1) continue;
-
-        try {
-          const outcome = await this.processExecution({
-            providerConversionExecutionId: row.id,
-            workspaceId: row.workspaceId,
-          });
-          if (outcome.status === "materialized") {
-            recovered++;
-          }
-        } catch {
-          // processExecution já persistiu o status bloqueado/falha e atualizou
-          // lastAttemptedAt para aguardar o cooldown antes da próxima tentativa.
-        }
-      }
-
-      if (recovered > 0) {
-        this.logger.log(
-          JSON.stringify({
-            event: "provider_conversion_route_blocked_recovered",
-            recovered,
-          }),
-        );
-      }
-      await this.recoverValueUpdatedDuplicatePurchases();
-      return recovered;
-    } finally {
-      this.recoveringRouteBlocked = false;
-    }
-  }
-
-  /**
-   * Atualiza automaticamente compras recentes (últimos 30 dias) em que o
-   * atendente enviou novamente a frase-gatilho de compra ("segue cópia do
-   * pedido") na mesma conversa (janela de 24h) com um valor atualizado
-   * diferente do primeiro pedido materializado.
-   */
-  private async recoverValueUpdatedDuplicatePurchases(): Promise<number> {
-    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1_000);
-    const candidates = await this.prisma.$queryRaw<
-      Array<{
-        duplicateExecutionId: string;
-        workspaceId: string;
-        leadId: string;
-        newValueCents: number;
-        newCurrency: string | null;
-        winnerExecutionId: string;
-        winnerValueCents: number | null;
-        conversionEventLogId: string;
-      }>
-    >`
-      SELECT
-        dup."id" AS "duplicateExecutionId",
-        dup."workspaceId" AS "workspaceId",
-        COALESCE(dup."leadId", winner."leadId") AS "leadId",
-        dup."valueCents" AS "newValueCents",
-        dup."currency" AS "newCurrency",
-        winner."id" AS "winnerExecutionId",
-        winner."valueCents" AS "winnerValueCents",
-        winner."conversionEventLogId" AS "conversionEventLogId"
-      FROM "ProviderConversionRuleExecution" dup
-      JOIN "ProviderConversionRuleExecution" winner
-        ON winner."workspaceId" = dup."workspaceId"
-       AND (
-         winner."leadId" = dup."leadId"
-         OR (
-           winner."contactIdentityHash" IS NOT NULL
-           AND winner."contactIdentityHash" = dup."contactIdentityHash"
-         )
-       )
-       AND COALESCE(winner."channelId", '') = COALESCE(dup."channelId", '')
-       AND winner."status" = 'materialized'
-       AND winner."conversionEventLogId" IS NOT NULL
-       AND winner."occurredAt" <= dup."occurredAt"
-       AND winner."occurredAt" >= dup."occurredAt" - INTERVAL '24 hours'
-      WHERE dup."status" = 'duplicate'
-        AND dup."reasonCode" = 'purchase_within_24h'
-        AND COALESCE(dup."leadId", winner."leadId") IS NOT NULL
-        AND dup."valueCents" IS NOT NULL
-        AND dup."valueCents" > 0
-        AND dup."occurredAt" >= ${cutoff}
-        AND COALESCE(winner."valueCents", 0) <> dup."valueCents"
-      ORDER BY dup."occurredAt" ASC, dup."id" ASC
-      LIMIT 25
-    `;
-
-    let updatedCount = 0;
-    for (const row of candidates) {
-      try {
-        await this.prisma.$transaction(async (transaction) => {
-          const dupExec =
-            await transaction.providerConversionRuleExecution.findFirst({
-              where: {
-                id: row.duplicateExecutionId,
-                workspaceId: row.workspaceId,
-                status: "duplicate",
-                reasonCode: "purchase_within_24h",
-              },
-              select: {
-                id: true,
-                normalizedResult: true,
-                purchaseReview: { select: { id: true } },
-              },
-            });
-          if (!dupExec) return;
-
-          await this.applyInWindowPurchaseValueUpdate(transaction, {
-            workspaceId: row.workspaceId,
-            leadId: row.leadId,
-            winnerExecutionId: row.winnerExecutionId,
-            winnerValueCents: row.winnerValueCents,
-            conversionEventLogId: row.conversionEventLogId,
-            updateExecutionId: dupExec.id,
-            updateExecutionNormalizedResult: dupExec.normalizedResult,
-            updatePurchaseReviewId: dupExec.purchaseReview?.id ?? null,
-            newValueCents: row.newValueCents,
-            newCurrency: row.newCurrency,
-          });
-          updatedCount++;
-        });
-      } catch {
-        this.logger.warn(
-          "provider_conversion_purchase_value_update_recovery_failed",
-        );
-      }
-    }
-    return updatedCount;
-  }
-
-  /**
-   * Quando o atendente envia novamente a frase-gatilho de compra na mesma
-   * conversa dentro da janela de 24h com um novo valor (ex.: cliente adicionou
-   * mais itens ao pedido), atualiza o valor do ConversionEventLog original
-   * mantendo 1 única compra com o valor final consolidado.
-   */
-  private async applyInWindowPurchaseValueUpdate(
-    transaction: Prisma.TransactionClient,
-    input: {
-      workspaceId: string;
-      leadId: string;
-      winnerExecutionId: string;
-      winnerValueCents: number | null;
-      conversionEventLogId: string;
-      updateExecutionId: string;
-      updateExecutionNormalizedResult: Prisma.JsonValue | null;
-      updatePurchaseReviewId: string | null;
-      newValueCents: number;
-      newCurrency: string | null;
-    },
-  ): Promise<void> {
-    const existingLog = await transaction.conversionEventLog.findFirst({
-      where: {
-        id: input.conversionEventLogId,
-        workspaceId: input.workspaceId,
-      },
-      select: {
-        id: true,
-        valueCents: true,
-        currency: true,
-        sourcePayload: true,
-      },
-    });
-
-    if (existingLog && existingLog.valueCents !== input.newValueCents) {
-      const prevPayload =
-        existingLog.sourcePayload &&
-        typeof existingLog.sourcePayload === "object" &&
-        !Array.isArray(existingLog.sourcePayload)
-          ? (existingLog.sourcePayload as Record<string, unknown>)
-          : {};
-      const prevCorrection =
-        prevPayload.valueCorrection &&
-        typeof prevPayload.valueCorrection === "object" &&
-        !Array.isArray(prevPayload.valueCorrection)
-          ? (prevPayload.valueCorrection as Record<string, unknown>)
-          : null;
-      const originalPreviousValueCents =
-        typeof prevCorrection?.previousValueCents === "number" &&
-        prevCorrection.previousValueCents > 0
-          ? prevCorrection.previousValueCents
-          : (existingLog.valueCents ?? input.winnerValueCents ?? null);
-
-      await transaction.conversionEventLog.update({
-        where: { id: existingLog.id },
-        data: {
-          valueCents: input.newValueCents,
-          ...(input.newCurrency ? { currency: input.newCurrency } : {}),
-          sourcePayload: {
-            ...prevPayload,
-            ...(originalPreviousValueCents &&
-            originalPreviousValueCents !== input.newValueCents
-              ? {
-                  valueCorrection: {
-                    previousValueCents: originalPreviousValueCents,
-                    reason: "same_conversation_order_value_updated",
-                    correctedAt: new Date().toISOString(),
-                    updatedByExecutionId: input.updateExecutionId,
-                  },
-                }
-              : {}),
-          } as Prisma.InputJsonObject,
-        },
-      });
-
-      await transaction.providerConversionRuleExecution.update({
-        where: { id: input.winnerExecutionId },
-        data: {
-          valueCents: input.newValueCents,
-          ...(input.newCurrency ? { currency: input.newCurrency } : {}),
-        },
-      });
-
-      await transaction.purchaseReview.updateMany({
-        where: {
-          workspaceId: input.workspaceId,
-          conversionEventLogId: existingLog.id,
-        },
-        data: {
-          calculatedValueCents: input.newValueCents,
-          effectiveValueCents: input.newValueCents,
-          ...(input.newCurrency ? { currency: input.newCurrency } : {}),
-          version: { increment: 1 },
-        },
-      });
-
-      await transaction.purchaseValueAdjustment.updateMany({
-        where: {
-          workspaceId: input.workspaceId,
-          conversionEventLogId: existingLog.id,
-        },
-        data: {
-          effectiveValueCents: input.newValueCents,
-        },
-      });
-    }
-
-    const reasonCode = "purchase_value_updated_in_window";
-    await transaction.providerConversionRuleExecution.update({
-      where: { id: input.updateExecutionId },
-      data: {
-        status: "duplicate",
-        reasonCode,
-        leadId: input.leadId,
-        valueCents: input.newValueCents,
-        ...(input.newCurrency ? { currency: input.newCurrency } : {}),
-        processedAt: new Date(),
-        ...(input.updateExecutionNormalizedResult !== null
-          ? {
-              normalizedResult: this.withTechnicalDelivery(
-                input.updateExecutionNormalizedResult,
-                {
-                  state: "sent",
-                  retryable: false,
-                  reasonCode,
-                },
-              ),
-            }
-          : {}),
-      },
-    });
-
-    if (input.updatePurchaseReviewId) {
-      await transaction.purchaseReview.update({
-        where: { id: input.updatePurchaseReviewId },
-        data: {
-          status: "duplicate",
-          reasonCode,
-          leadWorkspaceId: input.workspaceId,
-          leadId: input.leadId,
-          effectiveValueCents: input.newValueCents,
-          decidedAt: new Date(),
-          version: { increment: 1 },
-        },
-      });
-    }
-
-    this.logger.log(
-      JSON.stringify({
-        event: "provider_conversion_purchase_value_updated_in_window",
-        workspaceId: input.workspaceId,
-        leadId: input.leadId,
-        conversionEventLogId: input.conversionEventLogId,
-        winnerExecutionId: input.winnerExecutionId,
-        updateExecutionId: input.updateExecutionId,
-        previousValueCents: existingLog?.valueCents ?? input.winnerValueCents,
-        newValueCents: input.newValueCents,
-      }),
-    );
   }
 
   async processExecution(
@@ -1066,18 +760,23 @@ export class ProviderConversionProductionService
           duplicate.valueCents !== purchase.valueCents &&
           execution.occurredAt.getTime() >= duplicate.occurredAt.getTime()
         ) {
-          await this.applyInWindowPurchaseValueUpdate(transaction, {
-            workspaceId: execution.workspaceId,
-            leadId: lead.id,
-            winnerExecutionId: duplicate.id,
-            winnerValueCents: duplicate.valueCents,
-            conversionEventLogId: duplicate.conversionEventLogId,
-            updateExecutionId: execution.id,
-            updateExecutionNormalizedResult: execution.normalizedResult,
-            updatePurchaseReviewId: execution.purchaseReview?.id ?? null,
-            newValueCents: purchase.valueCents,
-            newCurrency: purchase.currency,
-          });
+          await applyAlphaInWindowPurchaseValueUpdate(
+            transaction,
+            this.logger,
+            (val, del) => this.withTechnicalDelivery(val, del),
+            {
+              workspaceId: execution.workspaceId,
+              leadId: lead.id,
+              winnerExecutionId: duplicate.id,
+              winnerValueCents: duplicate.valueCents,
+              conversionEventLogId: duplicate.conversionEventLogId,
+              updateExecutionId: execution.id,
+              updateExecutionNormalizedResult: execution.normalizedResult,
+              updatePurchaseReviewId: execution.purchaseReview?.id ?? null,
+              newValueCents: purchase.valueCents,
+              newCurrency: purchase.currency,
+            },
+          );
           return { status: "duplicate" as const };
         }
         const reasonCode = duplicate
@@ -1235,9 +934,10 @@ export class ProviderConversionProductionService
     let ctwaProof =
       isSalesPlatformProvider(occurrence.provider)
         ? (lead.ctwaDestination ?? purchaseContext?.ctwaProof)
-        : // Webhook / n8n: the verified entry of any lead, like a sale.
-          occurrence.provider === "webhook" ||
-            (occurrence.provider === CTWA_DESTINATION_PROVIDER && !lead.adId)
+        : // Webhook / n8n and XMAX CRM: the verified entry of any lead, like a sale.
+          isWebhookFamilyProvider(occurrence.provider) ||
+            // Unnichat and GoHighLevel (same model): only a no-ad lead.
+            (isCtwaEntryAutomationProvider(occurrence.provider) && !lead.adId)
           ? lead.ctwaDestination
           : undefined;
     // No ctwa_clid, nothing is sent: the resolved lead always carries it and a
@@ -1320,7 +1020,8 @@ export class ProviderConversionProductionService
         !purchaseKey &&
         isBridgedWhatsappProvider(occurrence.provider)
       ) {
-        const fallbackRoute = await this.resolveUniqueWorkspaceMetaRoute(
+        const fallbackRoute = await resolveAlphaUniqueWorkspaceMetaRoute(
+          this.prisma,
           execution.workspaceId,
           lead.campaignId,
         );
@@ -1600,7 +1301,7 @@ export class ProviderConversionProductionService
       // message_id is the same event_id at Meta, whatever the execution).
       const webhookIdentity =
         !purchaseKey &&
-        occurrence.provider === "webhook" &&
+        isWebhookFamilyProvider(occurrence.provider) &&
         dedupePolicy.mode === "rolling_window"
           ? webhookAutomationConversionIdentity({
               workspaceId: execution.workspaceId,
@@ -1613,7 +1314,7 @@ export class ProviderConversionProductionService
         (automationIdentity
           ? `provider-automation:${occurrence.provider}:${automationIdentity}`
           : webhookIdentity
-            ? `provider-automation:webhook:${webhookIdentity}`
+            ? `provider-automation:${occurrence.provider}:${webhookIdentity}`
             : `provider-conversion:${execution.id}`);
       // Once-per-lead events only: the same lead identity already converted
       // for this Meta destination by another number or by the CTWA entry.
@@ -1685,18 +1386,23 @@ export class ProviderConversionProductionService
           (!sameNumberDuplicate.occurredAt ||
             occurredAt.getTime() >= sameNumberDuplicate.occurredAt.getTime())
         ) {
-          await this.applyInWindowPurchaseValueUpdate(transaction, {
-            workspaceId: execution.workspaceId,
-            leadId: lead.id,
-            winnerExecutionId: sameNumberDuplicate.id,
-            winnerValueCents: sameNumberDuplicate.valueCents,
-            conversionEventLogId: sameNumberDuplicate.conversionEventLogId,
-            updateExecutionId: execution.id,
-            updateExecutionNormalizedResult: execution.normalizedResult,
-            updatePurchaseReviewId: execution.purchaseReview?.id ?? null,
-            newValueCents: valueCents,
-            newCurrency: currency,
-          });
+          await applyAlphaInWindowPurchaseValueUpdate(
+            transaction,
+            this.logger,
+            (val, del) => this.withTechnicalDelivery(val, del),
+            {
+              workspaceId: execution.workspaceId,
+              leadId: lead.id,
+              winnerExecutionId: sameNumberDuplicate.id,
+              winnerValueCents: sameNumberDuplicate.valueCents,
+              conversionEventLogId: sameNumberDuplicate.conversionEventLogId,
+              updateExecutionId: execution.id,
+              updateExecutionNormalizedResult: execution.normalizedResult,
+              updatePurchaseReviewId: execution.purchaseReview?.id ?? null,
+              newValueCents: valueCents,
+              newCurrency: currency,
+            },
+          );
           return { status: "duplicate" as const };
         }
         const reasonCode = purchaseKey
@@ -1710,7 +1416,7 @@ export class ProviderConversionProductionService
             : dedupePolicy.mode === "rolling_window"
               ? occurrence.provider === "roichat"
                 ? ROICHAT_PURCHASE_REPEATED_REASON
-                : occurrence.provider === "webhook"
+                : isWebhookFamilyProvider(occurrence.provider)
                   ? WEBHOOK_EVENT_REPEATED_REASON
                   : "purchase_within_24h"
               : "qualified_lead_already_materialized";
@@ -1772,7 +1478,7 @@ export class ProviderConversionProductionService
             : automationIdentity
               ? `${occurrence.provider}_${conversionEventMetaEventIdPrefix(eventName)}_${automationIdentity}`
               : webhookIdentity
-                ? `webhook_${conversionEventMetaEventIdPrefix(eventName)}_${webhookIdentity}`
+                ? `${occurrence.provider}_${conversionEventMetaEventIdPrefix(eventName)}_${webhookIdentity}`
                 : lifetimeIdentity
                   ? this.leadLifetimeMetaEventId(
                       execution.workspaceId,
@@ -2949,141 +2655,6 @@ export class ProviderConversionProductionService
   }
 
   /**
-   * Fallback fail-closed para conexões WhatsApp bridged (UAZAPI/WAHA) quando o
-   * anúncio (`lead.adId`) ainda não foi sincronizado em `MetaAd` no momento do
-   * disparo (anúncio novo, pausado ou fora do último sync). Segue as mesmas
-   * regras de autorização do `InboundWebhookMetaRouteReaderService` (conta
-   * ativa, conexão Meta ativa, credencial ativa e destino único autorizado e
-   * configurado). Só resolve quando há uma única rota inequívoca no workspace
-   * (ou quando o `campaignId` do lead identifica exatamente uma conta ativa).
-   */
-  private async resolveUniqueWorkspaceMetaRoute(
-    workspaceId: string,
-    campaignId?: string | null,
-  ): Promise<{
-    status: "resolved";
-    reason: string;
-    reportingAccountId: string;
-    adAccountId: string;
-    businessConnectionId: string;
-    conversionDestinationId: string;
-  } | null> {
-    const accounts = await this.prisma.metaReportingAccount.findMany({
-      where: { workspaceId, active: true },
-      select: {
-        id: true,
-        adAccountId: true,
-        businessConnectionId: true,
-        conversionDestinationId: true,
-        allowedDestinations: {
-          where: { workspaceId, active: true },
-          select: { conversionDestinationId: true },
-          orderBy: { createdAt: "asc" },
-        },
-      },
-    });
-    const activeAccounts = accounts.filter(
-      (
-        account,
-      ): account is typeof account & {
-        adAccountId: string;
-        businessConnectionId: string;
-      } => Boolean(account.adAccountId && account.businessConnectionId),
-    );
-    if (activeAccounts.length === 0) return null;
-
-    const workspaceConfiguredDestinations =
-      await this.prisma.metaConversionDestination.findMany({
-        where: { workspaceId, status: "configured" },
-        select: { id: true },
-        take: 2,
-      });
-    const singleWorkspaceDestinationId =
-      workspaceConfiguredDestinations.length === 1
-        ? workspaceConfiguredDestinations[0]!.id
-        : null;
-
-    const resolved: Array<{
-      status: "resolved";
-      reason: string;
-      reportingAccountId: string;
-      adAccountId: string;
-      businessConnectionId: string;
-      conversionDestinationId: string;
-    }> = [];
-
-    for (const account of activeAccounts) {
-      const connection = await this.prisma.metaBusinessConnection.findFirst({
-        where: {
-          id: account.businessConnectionId,
-          workspaceId,
-          credential: { is: { workspaceId } },
-        },
-        select: {
-          id: true,
-          status: true,
-          defaultConversionDestinationId: true,
-          credential: { select: { status: true } },
-        },
-      });
-      if (
-        !connection ||
-        connection.status !== "active" ||
-        connection.credential.status !== "active"
-      ) {
-        continue;
-      }
-
-      const authorizedIds = authorizedInboundMetaDestinationIds(account);
-      if (authorizedIds.length > 1) {
-        // Múltiplos destinos autorizados nesta conta: fail-closed para nunca
-        // escolher pixel/página ambíguo sem o vínculo do anúncio.
-        continue;
-      }
-
-      const destinationId =
-        authorizedIds[0] ??
-        connection.defaultConversionDestinationId ??
-        singleWorkspaceDestinationId;
-      if (!destinationId) continue;
-
-      const destination = await this.prisma.metaConversionDestination.findFirst({
-        where: { id: destinationId, workspaceId, status: "configured" },
-        select: { id: true },
-      });
-      if (!destination) continue;
-
-      resolved.push({
-        status: "resolved",
-        reason: "workspace_unique_meta_route_fallback",
-        reportingAccountId: account.id,
-        adAccountId: account.adAccountId,
-        businessConnectionId: connection.id,
-        conversionDestinationId: destination.id,
-      });
-    }
-
-    if (resolved.length === 1) {
-      return resolved[0]!;
-    }
-    if (resolved.length > 1 && campaignId?.trim()) {
-      const campaignAd = await this.prisma.metaAd.findFirst({
-        where: { workspaceId, campaignId: campaignId.trim() },
-        select: { adAccountId: true },
-      });
-      if (campaignAd?.adAccountId) {
-        const matched = resolved.filter(
-          (item) => item.adAccountId === campaignAd.adAccountId,
-        );
-        if (matched.length === 1) {
-          return matched[0]!;
-        }
-      }
-    }
-    return null;
-  }
-
-  /**
    * Unnichat automations arrive on the entry connection itself. A sale
    * callback (Payt, Braip) sits on its rule's endpoint (any WhatsApp connection of the
    * workspace), so its origin is the scoped channel, which must belong to the
@@ -3101,7 +2672,10 @@ export class ProviderConversionProductionService
       ) ||
       // Webhook / n8n: the call lands on the lead's own number (any
       // connection), like a sale.
-      execution.providerRule.parserRelease?.provider === "webhook" ||
+      isWebhookFamilyProvider(execution.providerRule.parserRelease?.provider) ||
+      // GoHighLevel: the number is the Workflow location's (router proof),
+      // always checked on the execution channel itself.
+      execution.providerRule.parserRelease?.provider === "gohighlevel" ||
       (providerRuleScope(execution.providerRule) === "all_numbers" &&
         providerRuleSpansProviderConnections(execution.providerRule))
     )
@@ -3147,14 +2721,16 @@ export class ProviderConversionProductionService
     execution: ExecutionRecord,
   ): ParsedAutomationForProduction {
     const payload = this.decryptedPayload(execution);
+    const webhookProvider = execution.providerRule.parserRelease?.provider;
     if (
-      execution.providerRule.parserRelease?.provider === "webhook" &&
-      execution.providerRule.parserRelease.version ===
-        WEBHOOK_AUTOMATION_V1_PARSER_VERSION
+      isWebhookFamilyProvider(webhookProvider) &&
+      execution.providerRule.parserRelease?.version ===
+        webhookFamilyParserVersion(webhookProvider)
     ) {
       // Same reading as the ingestion (stored first arrival = same key, the
-      // rule's event and value source).
-      const parsed = parseWebhookForRule(
+      // rule's event and value source). XMAX CRM: its own body reader.
+      const parsed = parseWebhookFamilyForRule(
+        webhookProvider,
         payload,
         execution.sourceDelivery.firstReceivedAt,
         execution.providerRule.conversionRule,
@@ -3182,6 +2758,61 @@ export class ProviderConversionProductionService
       return {
         ...parsed.value,
         provider: "unnichat",
+        automation: "crm_movement",
+        eventName: this.supportedEventName(
+          execution.providerRule.conversionRule.eventName,
+        ),
+      };
+    }
+    if (
+      execution.providerRule.parserRelease?.provider === "gohighlevel" &&
+      execution.providerRule.parserRelease.version ===
+        GOHIGHLEVEL_AUTOMATION_V2_PARSER_VERSION
+    ) {
+      // Same reading as the ingestion (stored first arrival = same key,
+      // value and stage filter of the rule).
+      const parsed = parseGoHighLevelAutomationV2(
+        payload,
+        execution.sourceDelivery.firstReceivedAt,
+        {
+          eventName: execution.providerRule.conversionRule.eventName,
+          defaultValueCents:
+            execution.providerRule.conversionRule.defaultValueCents,
+          // No stage filter here: it was applied when the call arrived (with
+          // the stage's then-current name); the stored call must not be
+          // re-judged against a name that may have changed since.
+        },
+      );
+      if (!parsed.ok) {
+        throw new ProviderConversionProductionFailure(
+          "provider_conversion_payload_invalid",
+        );
+      }
+      return {
+        ...parsed.value,
+        provider: "gohighlevel",
+        automation: "crm_movement",
+      };
+    }
+    if (
+      execution.providerRule.parserRelease?.provider === "gohighlevel" &&
+      execution.providerRule.parserRelease.version ===
+        GOHIGHLEVEL_AUTOMATION_V1_PARSER_VERSION
+    ) {
+      // The key and click never depend on the time: re-parsed at the stored
+      // arrival of the call.
+      const parsed = parseGoHighLevelAutomationV1(
+        payload,
+        execution.sourceDelivery.firstReceivedAt,
+      );
+      if (!parsed.ok) {
+        throw new ProviderConversionProductionFailure(
+          "provider_conversion_payload_invalid",
+        );
+      }
+      return {
+        ...parsed.value,
+        provider: "gohighlevel",
         automation: "crm_movement",
         eventName: this.supportedEventName(
           execution.providerRule.conversionRule.eventName,

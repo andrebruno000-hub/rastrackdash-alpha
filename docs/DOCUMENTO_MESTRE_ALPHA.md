@@ -10,7 +10,7 @@
 
 O RastrackDash Alpha roda em **2 serviços separados no Dokploy**:
 - **Serviço API (`apps/api`)** — usa o `Dockerfile` da raiz (`pnpm --filter @wpptrack/api start`). Controla webhooks Meta/Uazapi/WAHA, regras de conversão Meta, fila BullMQ, CAPI e recuperação de conversões bloqueadas.
-- **Serviço Web (`apps/web`)** — painel Next.js, rotas `/google-ads/*`, portal do cliente (`/google-ads/acesso`), redirecionador `/r/[slug]` e webhook Google Ads (`/api/webhooks/google-whatsapp`).
+- **Serviço Web (`apps/web`)** — painel Next.js, rotas `/google-ads/*`, portal do cliente (`/google-ads/acesso`), redirecionador `/go/[slug]` (com alias estático legado `/r/cnac`) e webhook Google Ads (`/api/webhooks/google-whatsapp`).
 
 **Regra obrigatória de Deploy:**
 - Alterou qualquer arquivo em `apps/api/**` → **OBRIGATÓRIO fazer Deploy no serviço API** no Dokploy (dar deploy apenas no Web não aplica mudanças na API).
@@ -18,6 +18,23 @@ O RastrackDash Alpha roda em **2 serviços separados no Dokploy**:
 - Alterou `packages/shared/**` ou puxou atualização do upstream → **Deploy em AMBOS (API primeiro, depois Web)**.
 
 ---
+
+
+---
+
+## 2.1. Arquitetura Plugin Alpha Isolada (Anti-Conflito — Atualizada na v1.9.0)
+
+Para evitar conflitos em futuras atualizações de `samoskito/nod-rastrackdash-wpp`, toda lógica customizada foi **extraída para módulos isolados** que não existem no upstream:
+
+- **`apps/api/src/alpha/alpha-meta-recovery.helper.ts`** — Fallback fail-closed de rota Meta única do workspace (UAZAPI/WAHA), auto-recuperação de bloqueios (7 dias) e atualização automática do valor de compra corrigida dentro de 24h.
+- **`apps/api/src/alpha/alpha-lead-search.helper.ts`** — Busca flexível de telefone BR (espaços, traços, DDI 55 e 9º dígito), respeitando `nameOnlySearch` nos links públicos mascarados da `v1.9.0`.
+- **`apps/api/src/alpha/alpha-uazapi-media-caption.helper.ts`** — Extração de legendas de mídia (PDF/imagem/vídeo/viewOnce/ephemeral, sem ler `quotedMessage`), `data.message` e `fromMe`.
+- **`apps/web/src/components/alpha-nav-items.tsx`** — Navegação `Google Ads` e `Públicos IA` isolada fora do `app-shell.tsx`.
+- **Rotas sem colisão com `(public)/r/[token]` (v1.9.0):**
+  - **`apps/web/src/app/go/[slug]/route.ts`** — Rota oficial de redirecionamento e rastreamento Google Ads (`/go/<slug>`).
+  - **`apps/web/src/app/r/cnac/route.ts`** — Alias estático permanente mantendo os anúncios ativos da CNAC (`/r/cnac`) 100% funcionais sem conflitar com `/r/[token]`.
+
+Nos 5 arquivos originais do upstream, restam apenas **hooks mínimos de 3 a 25 linhas**, restaurando integralmente GoHighLevel (`v1.8.4`), Kinbox (`v1.8.5`) e Links Públicos de Relatório (`v1.9.0`).
 
 ## 2. Mapa Completo de Customizações vs. Risco em Atualizações do Autor
 

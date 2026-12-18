@@ -310,7 +310,7 @@ async function runMonitorSweep(forceCheck: boolean): Promise<{
         if (cooldownExpired) {
           const text =
             `⚠️ *ALERTA ALPHA RASTREAMENTO (UAZAPI OFFLINE)*\n\n` +
-            `• Cliente: *${st.tenantName}* (/r/${st.tenantSlug})\n` +
+            `• Cliente: *${st.tenantName}* (/go/${st.tenantSlug})\n` +
             `• Instância: *${st.instanceName}*\n` +
             `• Motivo: ${st.error || st.status}\n\n` +
             `Reconecte o QR Code na Uazapi para não perder webhooks nem travar leads na Etapa 1.`;
@@ -347,7 +347,7 @@ async function runMonitorSweep(forceCheck: boolean): Promise<{
         // Aviso de recuperação automática quando a instância volta a conectar
         const text =
           `✅ *UAZAPI RECONECTADA*\n\n` +
-          `• Cliente: *${st.tenantName}* (/r/${st.tenantSlug})\n` +
+          `• Cliente: *${st.tenantName}* (/go/${st.tenantSlug})\n` +
           `• Instância: *${st.instanceName}*\n` +
           `• Status: Conectada novamente (${st.latencyMs}ms).`;
 
