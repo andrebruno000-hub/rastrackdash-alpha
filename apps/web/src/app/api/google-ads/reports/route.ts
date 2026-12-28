@@ -238,7 +238,7 @@ async function fetchOrReadBiSnapshot(params: {
       /^\d{4}-\d{2}-\d{2}$/.test(params.startDate) &&
       /^\d{4}-\d{2}-\d{2}$/.test(params.endDate)
   );
-  const cacheKey = `${tenant.slug}__${customerId || "nocid"}__${isCustomRange ? `${params.startDate}__${params.endDate}` : "LAST_30_DAYS"}`;
+  const cacheKey = `${tenant.slug}__${customerId || "nocid"}__${isCustomRange ? `${params.startDate}__${params.endDate}` : "LAST_30_DAYS"}__v2pmax`;
   const allCache = readBiCacheMap(tenant.slug);
   const cached = allCache[cacheKey];
 
@@ -432,12 +432,19 @@ async function fetchOrReadBiSnapshot(params: {
       metrics.clicks,
       metrics.impressions,
       metrics.ctr,
-      metrics.average_cpc,
+      metrics.average_cpc
+    FROM campaign
+    WHERE ${dateClause}
+  `;
+
+  const campaignShareQuery = `
+    SELECT
+      campaign.id,
       metrics.search_impression_share,
       metrics.search_budget_lost_impression_share,
       metrics.search_rank_lost_impression_share
     FROM campaign
-    WHERE ${dateClause}
+    WHERE ${dateClause} AND campaign.advertising_channel_type = 'SEARCH'
   `;
 
   const searchTermQuery = `
@@ -516,7 +523,7 @@ async function fetchOrReadBiSnapshot(params: {
     LIMIT 150
   `;
 
-  const [campRes, stRes, pmaxStRes, kwRes, adRes] = await Promise.all([
+  const [campRes, campShareRes, stRes, pmaxStRes, kwRes, adRes] = await Promise.all([
     executeGaqlStream({
       version: workingVersion,
       customerId,
@@ -524,6 +531,14 @@ async function fetchOrReadBiSnapshot(params: {
       devToken,
       loginCustomerId,
       query: campaignQuery,
+    }),
+    executeGaqlStream({
+      version: workingVersion,
+      customerId,
+      accessToken: oauth.token,
+      devToken,
+      loginCustomerId,
+      query: campaignShareQuery,
     }),
     executeGaqlStream({
       version: workingVersion,
@@ -559,6 +574,28 @@ async function fetchOrReadBiSnapshot(params: {
     }),
   ]);
 
+  const shareMetricsByCampaignId = new Map<string, any>();
+  if (campShareRes.ok) {
+    for (const sr of campShareRes.rows) {
+      const cId = String(sr.campaign?.id || "");
+      if (cId) shareMetricsByCampaignId.set(cId, sr.metrics || {});
+    }
+  }
+  const mergedCampaignRows = (campRes.ok ? campRes.rows : []).map((row: any) => {
+    const cId = String(row.campaign?.id || "");
+    const shareMetrics = cId ? shareMetricsByCampaignId.get(cId) : undefined;
+    if (!shareMetrics) return row;
+    return {
+      ...row,
+      metrics: {
+        ...(row.metrics || {}),
+        searchImpressionShare: shareMetrics.searchImpressionShare,
+        searchBudgetLostImpressionShare: shareMetrics.searchBudgetLostImpressionShare,
+        searchRankLostImpressionShare: shareMetrics.searchRankLostImpressionShare,
+      },
+    };
+  });
+
   const entry: BiCacheEntry = {
     cacheKey,
     fetchedAt: new Date().toISOString(),
@@ -567,7 +604,7 @@ async function fetchOrReadBiSnapshot(params: {
     loginCustomerIdUsed: loginCustomerId,
     apiError: null,
     adGroupRows,
-    campaignRows: campRes.ok ? campRes.rows : [],
+    campaignRows: mergedCampaignRows,
     searchTermRows: stRes.ok ? stRes.rows : [],
     pmaxSearchTermRows: pmaxStRes.ok ? pmaxStRes.rows : [],
     keywordRows: kwRes.ok ? kwRes.rows : [],
@@ -715,11 +752,17 @@ export async function GET(request: NextRequest) {
     }
   });
 
+  const adGroupCampaignIds = new Set<string>();
+  const adGroupCampaignNames = new Set<string>();
+
   biSnapshot.adGroupRows.forEach((row: any) => {
     const cId = String(row.campaign?.id || "");
     const cName = row.campaign?.name || "Campanha";
     const aId = String(row.adGroup?.id || "");
     const aName = row.adGroup?.name || "Conjunto";
+
+    if (cId) adGroupCampaignIds.add(cId);
+    if (cName) adGroupCampaignNames.add(normalizeText(cName));
 
     if (filterCampaign && filterCampaign !== "all" && cId !== filterCampaign && cName !== filterCampaign) {
       return;
@@ -757,19 +800,105 @@ export async function GET(request: NextRequest) {
     }
   });
 
+  // Performance Max (PMAX) e campanhas sem ad_group não aparecem em FROM ad_group.
+  // Mescla os gastos reais de FROM campaign sem duplicar campanhas que já têm ad_group.
+  if (!filterAdGroup || filterAdGroup === "all") {
+    const campaignTotalsById = new Map<
+      string,
+      {
+        campaignId: string;
+        campaign: string;
+        status: string;
+        channelType: string;
+        cost: number;
+        clicks: number;
+        impressions: number;
+      }
+    >();
+
+    biSnapshot.campaignRows.forEach((row: any) => {
+      const cId = String(row.campaign?.id || "");
+      const cName = String(row.campaign?.name || "Campanha");
+      if (!cId) return;
+      if (filterCampaign && filterCampaign !== "all" && cId !== filterCampaign && cName !== filterCampaign) {
+        return;
+      }
+      const existing = campaignTotalsById.get(cId) || {
+        campaignId: cId,
+        campaign: cName,
+        status: String(row.campaign?.status || "ENABLED"),
+        channelType: String(row.campaign?.advertisingChannelType || ""),
+        cost: 0,
+        clicks: 0,
+        impressions: 0,
+      };
+      existing.cost += Number(row.metrics?.costMicros || 0) / 1000000;
+      existing.clicks += Number(row.metrics?.clicks || 0);
+      existing.impressions += Number(row.metrics?.impressions || 0);
+      campaignTotalsById.set(cId, existing);
+    });
+
+    campaignTotalsById.forEach((camp) => {
+      const hasAdGroups =
+        adGroupCampaignIds.has(camp.campaignId) || adGroupCampaignNames.has(normalizeText(camp.campaign));
+      if (hasAdGroups) return;
+      if (camp.cost <= 0 && camp.clicks <= 0 && camp.impressions <= 0) return;
+
+      const existingLeadEntry = Object.values(performanceMap).find(
+        (item: any) =>
+          String(item.campaignId || "") === camp.campaignId ||
+          normalizeText(String(item.campaign || "")) === normalizeText(camp.campaign)
+      );
+
+      if (existingLeadEntry) {
+        existingLeadEntry.campaignId = camp.campaignId;
+        existingLeadEntry.campaign = camp.campaign;
+        existingLeadEntry.cost += camp.cost;
+        existingLeadEntry.clicks += camp.clicks;
+        existingLeadEntry.impressions += camp.impressions;
+        existingLeadEntry.status = camp.status || existingLeadEntry.status;
+      } else {
+        const defaultAdGroup =
+          camp.channelType === "PERFORMANCE_MAX" ? "Performance Max" : "Geral da Campanha";
+        const key = `${camp.campaign}___${defaultAdGroup}`;
+        performanceMap[key] = {
+          campaignId: camp.campaignId,
+          adGroupId: camp.channelType === "PERFORMANCE_MAX" ? "pmax" : "campaign",
+          campaign: camp.campaign,
+          adGroup: defaultAdGroup,
+          status: camp.status,
+          cost: camp.cost,
+          clicks: camp.clicks,
+          impressions: camp.impressions,
+          adButtonClicks: 0,
+          whatsappLeads: 0,
+          whatsappQuotes: 0,
+          whatsappSalesCount: 0,
+          whatsappRevenue: 0,
+        };
+      }
+    });
+  }
+
   const reports = Object.values(performanceMap)
     .map((item) => {
-      const profit = item.whatsappRevenue - item.cost;
+      const roundedCost = Number(item.cost.toFixed(2));
+      const profit = Number((item.whatsappRevenue - roundedCost).toFixed(2));
       const roas =
-        item.cost > 0 ? Number((item.whatsappRevenue / item.cost).toFixed(2)) : item.whatsappRevenue > 0 ? 99 : 0;
-      const cpl = item.whatsappLeads > 0 ? Number((item.cost / item.whatsappLeads).toFixed(2)) : 0;
-      const cac = item.whatsappSalesCount > 0 ? Number((item.cost / item.whatsappSalesCount).toFixed(2)) : 0;
+        roundedCost > 0
+          ? Number((item.whatsappRevenue / roundedCost).toFixed(2))
+          : item.whatsappRevenue > 0
+            ? 99
+            : 0;
+      const cpl = item.whatsappLeads > 0 ? Number((roundedCost / item.whatsappLeads).toFixed(2)) : 0;
+      const cac = item.whatsappSalesCount > 0 ? Number((roundedCost / item.whatsappSalesCount).toFixed(2)) : 0;
       const conversionRate =
         item.whatsappLeads > 0 ? Number(((item.whatsappSalesCount / item.whatsappLeads) * 100).toFixed(1)) : 0;
       const ctr = item.impressions > 0 ? Number(((item.clicks / item.impressions) * 100).toFixed(2)) : 0;
-      const cpc = item.clicks > 0 ? Number((item.cost / item.clicks).toFixed(2)) : 0;
+      const cpc = item.clicks > 0 ? Number((roundedCost / item.clicks).toFixed(2)) : 0;
       return {
         ...item,
+        cost: roundedCost,
         ctr,
         cpc,
         cpl,
@@ -781,9 +910,9 @@ export async function GET(request: NextRequest) {
     })
     .sort((a, b) => b.whatsappRevenue - a.whatsappRevenue || b.cost - a.cost);
 
-  const totalCost = reports.reduce((acc, r) => acc + r.cost, 0);
-  const totalRevenue = reports.reduce((acc, r) => acc + r.whatsappRevenue, 0);
-  const totalProfit = reports.reduce((acc, r) => acc + r.profit, 0);
+  const totalCost = Number(reports.reduce((acc, r) => acc + r.cost, 0).toFixed(2));
+  const totalRevenue = Number(reports.reduce((acc, r) => acc + r.whatsappRevenue, 0).toFixed(2));
+  const totalProfit = Number((totalRevenue - totalCost).toFixed(2));
 
   const campaignHealthMap: Record<string, any> = {};
   biSnapshot.campaignRows.forEach((row: any) => {
