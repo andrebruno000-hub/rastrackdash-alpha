@@ -10,7 +10,7 @@
 
 O RastrackDash Alpha roda em **2 serviços separados no Dokploy**:
 - **Serviço API (`apps/api`)** — usa o `Dockerfile` da raiz (`pnpm --filter @wpptrack/api start`). Controla webhooks Meta/Uazapi/WAHA, regras de conversão Meta, fila BullMQ, CAPI e recuperação de conversões bloqueadas.
-- **Serviço Web (`apps/web`)** — painel Next.js, rotas `/google-ads/*`, portal do cliente (`/google-ads/acesso`), redirecionador `/go/[slug]` (com alias estático legado `/r/cnac`) e webhook Google Ads (`/api/webhooks/google-whatsapp`).
+- **Serviço Web (`apps/web`)** — painel Next.js, rotas `/google-ads/*`, portal do cliente (`/acesso`), redirecionador `/go/[slug]` (com alias estático legado `/r/cnac`) e webhook Google Ads (`/api/webhooks/google-whatsapp`).
 
 **Regra obrigatória de Deploy:**
 - Alterou qualquer arquivo em `apps/api/**` → **OBRIGATÓRIO fazer Deploy no serviço API** no Dokploy (dar deploy apenas no Web não aplica mudanças na API).
@@ -96,13 +96,33 @@ Apenas estes **5 arquivos** do upstream possuem customizações nossas e **DEVEM
 
 ### 3.5. Padrão do Módulo Exclusivo `/publicos-ia` — Públicos Meta Ads & Google Ads (Menu Lateral Esquerdo)
 - **Endereço Dedicado no Menu Lateral Esquerdo:** Fica em `apps/web/src/app/(app)/publicos-ia/page.tsx` com link **`Públicos IA`** logo abaixo de **`Google Ads`** no menu lateral esquerdo (`apps/web/src/components/app-shell.tsx`), sem criar abas extras dentro de `/google-ads`.
-- **Isolamento de Acesso & Multi-Cliente:** Visível **exclusivamente** no painel do gestor (jamais exposto no Portal do Cliente `/google-ads/acesso`), com seletor de cliente no topo (CNAC e futuros clientes) sincronizado via `localStorage` (`alpha_google_active_tenant`).
+- **Isolamento de Acesso & Multi-Cliente:** Visível **exclusivamente** no painel do gestor (jamais exposto no Portal do Cliente `/acesso`), com seletor de cliente no topo (CNAC e futuros clientes) sincronizado via `localStorage` (`alpha_google_active_tenant`).
 - **UX Limpa com Tooltip Sob Demanda (`hover`) e Sem Negativação Automática de Palavras:**
   - Não sugere negativar palavras-chave por "cliques fantasmas" (pois palavras altamente comerciais também recebem cliques sem mensagem).
   - Exibe os **6 cards de públicos de contatos reais** com contador compacto e botão `Como usar & Prazo ?` que revela ao passar o mouse onde subir na Meta/Google, quantos contatos faltam para 100 e a previsão automática em dias.
 - **Formatos Oficiais de Exportação CSV (2026):**
   - **Meta Ads (`phone,phone,fn,ln,country,value`):** números com DDI `55` sem `+`, variação automática com e sem 9º dígito para maximizar Match Rate no Brasil, `country = br` (minúsculo), `value` numérico com ponto decimal (ex.: `3065.00`).
   - **Google Ads Customer Match (`Phone,First Name,Last Name,Country,Zip`):** telefone em padrão **E.164 com `+`** (ex.: `+5521988945988`) e `Country = BR` (maiúsculo).
+
+
+### 3.6. Padrão Obrigatório de Gastos Google Ads — Performance Max (PMAX) & Multi-Canal (`apps/web/src/app/api/google-ads/reports/route.ts`)
+
+Para garantir que **novas instalações e novos clientes** nunca exibam campanhas **Performance Max (PMAX)** (ou campanhas sem `ad_group`, como Display/Video/Demand Gen) com gasto `R$ 0,00`:
+
+1. **Nunca calcular investimento total ou gasto por campanha apenas a partir de `FROM ad_group`:**
+   - Na API do Google Ads (GAQL), campanhas `PERFORMANCE_MAX` usam `asset_group` e **não retornam linhas em `FROM ad_group`**.
+   - A agregação em `reports/route.ts` deve sempre mesclar os gastos reais de `FROM campaign` (`campaignTotalsById`) para toda campanha que não possua linhas em `adGroupRows`, sem nunca duplicar campanhas de Pesquisa que já possuem `ad_group`.
+2. **Separar consulta core de gastos (`campaignQuery`) das métricas exclusivas de Pesquisa (`campaignShareQuery`):**
+   - A consulta principal de gastos (`FROM campaign`) deve pedir apenas métricas universais (`cost_micros`, `clicks`, `impressions`, `ctr`, `average_cpc`).
+   - Métricas exclusivas de Search (`search_impression_share`, `search_budget_lost_impression_share`, `search_rank_lost_impression_share`) ficam em consulta paralela separada (`WHERE campaign.advertising_channel_type = 'SEARCH'`) mesclada por `campaign.id`.
+3. **Arredondamento monetário de 2 casas decimais e versionamento de cache BI:**
+   - Todos os valores de `cost`, `profit`, `totalCost` e `totalProfit` são arredondados para 2 casas decimais (`Number(val.toFixed(2))`) para evitar exibição com 3 casas (ex.: `R$ 5,359`).
+   - Sempre que a lógica de leitura da Google Ads API mudar, incrementar o sufixo da chave de cache (`__v2pmax`) para invalidar snapshots antigos automaticamente no primeiro acesso pós-deploy.
+4. **Checklist de novas instalações / novos clientes:**
+   - Link de rastreamento oficial: `/go/<slug>` (mantendo `/r/cnac` como alias estático legado da CNAC).
+   - Portal do cliente: `/acesso` (nunca `/google-ads/acesso`).
+   - Webhook UAZAPI do cliente: `/api/webhooks/google-whatsapp?client=<slug>`.
+   - Conferir na Visão Geral que campanhas **PMAX** e **Rede de Pesquisa** somam corretamente em **Investimento Google** e na tabela **Campanhas Google Ads no Período**.
 
 ---
 
@@ -119,7 +139,7 @@ Siga exatamente esta ordem para **nunca quebrar o projeto** ao atualizar o fork:
    - 1º **Serviço API** → aguarde status saudável (as migrations do Prisma sobem automaticamente no start da API).
    - 2º **Serviço Web** → aguarde concluir.
 5. **Validação rápida pós-deploy (3 minutos):**
-   - Abrir `/google-ads` e confirmar carregamento do painel e `/r/[slug]`.
+   - Abrir `/google-ads` e confirmar carregamento do painel, `/go/[slug]` e `/r/cnac`.
    - Abrir **Integrações → Meta** e verificar conta ativa + destino configurado.
    - Abrir **Conversões → Últimas execuções** e confirmar que novas conversões (inclusive legenda de PDF) entram como **Enviadas** e nenhuma fica presa indefinidamente em **Rota Meta indisponível**.
 

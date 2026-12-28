@@ -5,6 +5,19 @@
 
 ---
 
+## [2026-12-28] — Correção de Gastos Performance Max (PMAX) nos Relatórios Google Ads & Arredondamento Monetário
+
+### Causa raiz identificada
+- O endpoint `apps/web/src/app/api/google-ads/reports/route.ts` consolidava `reports` e `totalCost` exclusivamente a partir de `FROM ad_group`. Como campanhas **Performance Max (`PERFORMANCE_MAX`)** não possuem `ad_group` na API do Google Ads (usam `asset_group`), os cliques/conversas da PMAX apareciam corretamente, mas o gasto ficava zerado (`R$ 0,00`) tanto na tabela de campanhas quanto no card **Investimento Google**.
+
+### Correção aplicada (`commit 03dcacf`)
+1. **Separação da consulta GAQL de campanhas:** consulta principal (`campaignQuery`) com métricas universais de gasto/cliques/impressões + consulta paralela `campaignShareQuery` exclusiva para `SEARCH` (`search_impression_share`), evitando perda ou filtragem de campanhas PMAX/Display/Video.
+2. **Mesclagem de gastos PMAX sem duplicidade:** campanhas presentes em `FROM campaign` sem linhas em `adGroupRows` têm seu gasto, cliques e impressões mesclados diretamente na linha da campanha em `performanceMap` (ou criadas com `adGroup: "Performance Max"` quando ainda sem cliques no WhatsApp).
+3. **Precisão monetária e cache:** arredondamento para 2 casas decimais em `cost`, `profit`, `totalCost` e `totalProfit` (eliminando valores como `R$ 5,359`) e versionamento do cache BI (`__v2pmax`).
+4. **Padrão permanente:** regra documentada na **Seção 3.6** do `docs/DOCUMENTO_MESTRE_ALPHA.md` para todas as futuras instalações e novos clientes.
+
+---
+
 ## [2026-12-18] — Upgrade Limpo para v1.9.0 (Kinbox + Links Públicos) & Arquitetura Plugin Alpha Isolada
 
 ### O que foi entregue
